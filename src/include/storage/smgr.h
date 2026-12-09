@@ -19,6 +19,9 @@
 #include "storage/block.h"
 #include "storage/relfilelocator.h"
 
+#define PG_SPD_SMGR_API_VERSION 1
+#define SMGR_MD 0
+
 /*
  * smgr.c maintains a table of SMgrRelation objects, which are essentially
  * cached file handles.  An SMgrRelation is created (if not already present)
@@ -70,6 +73,57 @@ typedef struct SMgrRelationData
 } SMgrRelationData;
 
 typedef SMgrRelationData *SMgrRelation;
+
+/*
+ * Storage-manager callbacks.  All callbacks except init and shutdown are
+ * required.  unlink must report deletion failures as WARNING, since it can
+ * run after commit/abort.  See md.c for bootstrap and recovery conventions.
+ *
+ * Like Neon's extensible smgr, extensions register a callback table during
+ * shared preload.  The last registered manager claiming a locator wins.
+ * Ownership must be deterministic and must not consult catalogs.
+ */
+typedef struct f_smgr
+{
+	const char *smgr_name;
+	void		(*smgr_init) (void);
+	void		(*smgr_shutdown) (void);
+	void		(*smgr_open) (SMgrRelation reln);
+	void		(*smgr_close) (SMgrRelation reln, ForkNumber forknum);
+	void		(*smgr_create) (SMgrRelation reln, ForkNumber forknum, bool isRedo);
+	bool		(*smgr_exists) (SMgrRelation reln, ForkNumber forknum);
+	void		(*smgr_unlink) (RelFileLocatorBackend rlocator, ForkNumber forknum,
+								bool isRedo);
+	void		(*smgr_extend) (SMgrRelation reln, ForkNumber forknum,
+								BlockNumber blocknum, const void *buffer, bool skipFsync);
+	void		(*smgr_zeroextend) (SMgrRelation reln, ForkNumber forknum,
+									BlockNumber blocknum, int nblocks, bool skipFsync);
+	bool		(*smgr_prefetch) (SMgrRelation reln, ForkNumber forknum,
+								  BlockNumber blocknum, int nblocks);
+	uint32		(*smgr_maxcombine) (SMgrRelation reln, ForkNumber forknum,
+									BlockNumber blocknum);
+	void		(*smgr_readv) (SMgrRelation reln, ForkNumber forknum,
+							   BlockNumber blocknum, void **buffers, BlockNumber nblocks);
+	void		(*smgr_startreadv) (PgAioHandle *ioh, SMgrRelation reln,
+									ForkNumber forknum, BlockNumber blocknum,
+									void **buffers, BlockNumber nblocks);
+	void		(*smgr_writev) (SMgrRelation reln, ForkNumber forknum,
+								BlockNumber blocknum, const void **buffers,
+								BlockNumber nblocks, bool skipFsync);
+	void		(*smgr_writeback) (SMgrRelation reln, ForkNumber forknum,
+								   BlockNumber blocknum, BlockNumber nblocks);
+	BlockNumber (*smgr_nblocks) (SMgrRelation reln, ForkNumber forknum);
+	void		(*smgr_truncate) (SMgrRelation reln, ForkNumber forknum,
+								  BlockNumber old_blocks, BlockNumber nblocks);
+	void		(*smgr_immedsync) (SMgrRelation reln, ForkNumber forknum);
+	void		(*smgr_registersync) (SMgrRelation reln, ForkNumber forknum);
+	int			(*smgr_fd) (SMgrRelation reln, ForkNumber forknum,
+							BlockNumber blocknum, uint32 *off);
+	bool		(*smgr_owns) (RelFileLocatorBackend rlocator);
+} f_smgr;
+
+extern int	smgrregister(const f_smgr *smgr);
+extern const f_smgr *smgrget(int which);
 
 #define SmgrIsTemp(smgr) \
 	RelFileLocatorBackendIsTemp((smgr)->smgr_rlocator)
