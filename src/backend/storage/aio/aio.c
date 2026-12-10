@@ -420,21 +420,14 @@ pgaio_io_resowner_register(PgAioHandle *ioh, struct ResourceOwnerData *resowner)
  *
  * Should only be called from pgaio_io_start_*().
  */
-void
-pgaio_io_stage(PgAioHandle *ioh, PgAioOp op)
+static void
+pgaio_io_define(PgAioHandle *ioh, PgAioOp op)
 {
-	bool		needs_synchronous;
-
 	Assert(ioh->state == PGAIO_HS_HANDED_OUT);
 	Assert(pgaio_my_backend->handed_out_io == ioh);
 	Assert(pgaio_io_has_target(ioh));
-
-	/*
-	 * Otherwise an interrupt, in the middle of staging and possibly executing
-	 * the IO, could end up trying to wait for the IO, leading to state
-	 * confusion.
-	 */
-	HOLD_INTERRUPTS();
+	Assert(!INTERRUPTS_CAN_BE_PROCESSED());
+	Assert(ioh->op == PGAIO_OP_INVALID);
 
 	ioh->op = op;
 	ioh->result = 0;
@@ -447,6 +440,21 @@ pgaio_io_stage(PgAioHandle *ioh, PgAioOp op)
 	pgaio_io_call_stage(ioh);
 
 	pgaio_io_update_state(ioh, PGAIO_HS_STAGED);
+}
+
+void
+pgaio_io_stage(PgAioHandle *ioh, PgAioOp op)
+{
+	bool		needs_synchronous;
+
+	/*
+	 * Otherwise an interrupt, in the middle of staging and possibly executing
+	 * the IO, could end up trying to wait for the IO, leading to state
+	 * confusion.
+	 */
+	HOLD_INTERRUPTS();
+
+	pgaio_io_define(ioh, op);
 
 	/*
 	 * Synchronous execution has to be executed, well, synchronously, so check
@@ -475,6 +483,31 @@ pgaio_io_stage(PgAioHandle *ioh, PgAioOp op)
 		pgaio_io_prepare_submit(ioh);
 		pgaio_io_perform_synchronously(ioh);
 	}
+
+	RESUME_INTERRUPTS();
+}
+
+/*
+ * The caller has already performed the read, without transferring its buffer
+ * I/O resources to AIO.  Stage and complete together so the usual callbacks
+ * still validate pages, release AIO pins, and notify both buffer and AIO waiters.
+ * No FD, executor, or backend-local callback pointer is stored in the handle.
+ */
+void
+pgaio_io_complete_readv_sync(PgAioHandle *ioh, int result)
+{
+	if (io_method != IOMETHOD_SYNC)
+		ereport(ERROR,
+				(errmsg("non-FD synchronous reads require io_method=sync")));
+
+	HOLD_INTERRUPTS();
+	pgaio_io_set_flag(ioh, PGAIO_HF_SYNCHRONOUS);
+	pgaio_io_define(ioh, PGAIO_OP_READV_SYNC);
+	pgaio_io_prepare_submit(ioh);
+
+	START_CRIT_SECTION();
+	pgaio_io_process_completion(ioh, result);
+	END_CRIT_SECTION();
 
 	RESUME_INTERRUPTS();
 }

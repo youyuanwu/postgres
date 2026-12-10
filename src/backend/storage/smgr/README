@@ -56,9 +56,21 @@ argument to this experimental API; it must not be inferred solely from the
 temporary-backend identifier.
 
 All callbacks except init and shutdown are required.  The API preserves the
-existing md-oriented AIO and sync interfaces; exposing the table alone does not
-provide non-file-descriptor I/O completion or custom checkpoint durability.
-An alternative backend must resolve those contracts separately.
+existing md-oriented AIO and sync interfaces.  This branch additionally exposes
+pgaio_io_complete_readv_sync() in storage/aio.h for completing an already-read
+result with io_method=sync, without storing an FD or using an IO executor.
+
+The caller sets the target and registers appropriate result callbacks, performs
+the synchronous read, and passes its byte count (or negative errno) to the
+completion helper.  Stage and completion callbacks then transfer/release AIO
+pins, validate pages, and wake waiters normally.  During the read, the handle
+remains handed out and buffer I/O remains owned by the caller's resource owner;
+an ERROR unwinds through its existing abort cleanup.  No asynchronous completion
+or custom checkpoint durability is provided.
+
+The pg_spd proof uses mdreadv() and md's byte-result callback/error reporter.
+A non-filesystem backend must define its own error semantics rather than assume
+md's file-path messages are appropriate.
 
 
 Relation Forks

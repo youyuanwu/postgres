@@ -178,6 +178,7 @@ retry:
 		switch ((PgAioOp) ioh_copy.op)
 		{
 			case PGAIO_OP_INVALID:
+			case PGAIO_OP_READV_SYNC:
 				nulls[5] = true;
 				nulls[6] = true;
 				break;

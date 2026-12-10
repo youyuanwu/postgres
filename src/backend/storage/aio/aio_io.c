@@ -139,6 +139,8 @@ pgaio_io_perform_synchronously(PgAioHandle *ioh)
 			break;
 		case PGAIO_OP_INVALID:
 			elog(ERROR, "trying to execute invalid IO operation");
+		case PGAIO_OP_READV_SYNC:
+			elog(ERROR, "synchronous read result must not be executed");
 	}
 
 	ioh->result = result < 0 ? -errno : result;
@@ -184,6 +186,8 @@ pgaio_io_get_op_name(PgAioHandle *ioh)
 			return "readv";
 		case PGAIO_OP_WRITEV:
 			return "writev";
+		case PGAIO_OP_READV_SYNC:
+			return "readv_sync";
 	}
 
 	return NULL;				/* silence compiler */
@@ -205,6 +209,7 @@ pgaio_io_uses_fd(PgAioHandle *ioh, int fd)
 		case PGAIO_OP_WRITEV:
 			return ioh->op_data.write.fd == fd;
 		case PGAIO_OP_INVALID:
+		case PGAIO_OP_READV_SYNC:
 			return false;
 	}
 
@@ -228,6 +233,8 @@ pgaio_io_get_iovec_length(PgAioHandle *ioh, struct iovec **iov)
 			return ioh->op_data.read.iov_length;
 		case PGAIO_OP_WRITEV:
 			return ioh->op_data.write.iov_length;
+		case PGAIO_OP_READV_SYNC:
+			return 0;			/* no iovec is associated with a completed read */
 		default:
 			pg_unreachable();
 			return 0;

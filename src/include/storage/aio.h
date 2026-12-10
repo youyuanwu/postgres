@@ -91,6 +91,8 @@ typedef enum PgAioOp
 
 	PGAIO_OP_READV,
 	PGAIO_OP_WRITEV,
+	/* Already executed in the issuing backend; never submitted to an IO method. */
+	PGAIO_OP_READV_SYNC,
 
 	/**
 	 * In the near term we'll need at least:
@@ -104,7 +106,7 @@ typedef enum PgAioOp
 	 **/
 } PgAioOp;
 
-#define PGAIO_OP_COUNT	(PGAIO_OP_WRITEV + 1)
+#define PGAIO_OP_COUNT	(PGAIO_OP_READV_SYNC + 1)
 
 
 /*
@@ -300,6 +302,15 @@ extern void pgaio_io_start_readv(PgAioHandle *ioh,
 								 int fd, int iovcnt, uint64 offset);
 extern void pgaio_io_start_writev(PgAioHandle *ioh,
 								  int fd, int iovcnt, uint64 offset);
+
+/*
+ * Complete an already-executed synchronous read without a file descriptor.
+ * result is bytes read or negative errno, interpreted by registered callbacks.
+ * Before this call the handle remains handed out and buffer I/O remains owned
+ * by the caller's resource owner, including if reading raises ERROR.
+ * Only io_method=sync is supported.  The handle is reclaimed before returning.
+ */
+extern void pgaio_io_complete_readv_sync(PgAioHandle *ioh, int result);
 
 /* functions in aio_target.c */
 extern void pgaio_io_set_target(PgAioHandle *ioh, PgAioTargetID targetid);

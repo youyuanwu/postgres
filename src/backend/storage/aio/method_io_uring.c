@@ -826,6 +826,8 @@ pgaio_uring_sq_from_io(PgAioHandle *ioh, struct io_uring_sqe *sqe)
 
 		case PGAIO_OP_INVALID:
 			elog(ERROR, "trying to prepare invalid IO operation for execution");
+		case PGAIO_OP_READV_SYNC:
+			elog(ERROR, "synchronous read result must not be submitted");
 	}
 
 	io_uring_sqe_set_data(sqe, ioh);
