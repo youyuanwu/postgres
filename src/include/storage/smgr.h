@@ -19,7 +19,7 @@
 #include "storage/block.h"
 #include "storage/relfilelocator.h"
 
-#define PG_SPD_SMGR_API_VERSION 2
+#define PG_SPD_SMGR_API_VERSION 3
 #define SMGR_MD 0
 
 /*

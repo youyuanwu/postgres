@@ -4969,11 +4969,13 @@ DropRelationsAllBuffers(SMgrRelation *smgr_reln, int nlocators)
 			/* Get the number of blocks for a relation's fork. */
 			block[i][j] = smgrnblocks_cached(rels[i], j);
 
-			/* We need to only consider the relation forks that exists. */
 			if (block[i][j] == InvalidBlockNumber)
 			{
-				if (!smgrexists(rels[i], j))
-					continue;
+				/*
+				 * This can run after commit/abort. Do not issue storage I/O
+				 * merely to choose an optimization: an external manager's
+				 * existence check could fail when ERROR is no longer safe.
+				 */
 				cached = false;
 				break;
 			}
