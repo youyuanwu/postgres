@@ -223,7 +223,7 @@ GetVisibilityMapPins(Relation relation, Buffer buffer1, Buffer buffer2,
  *
  * We do have to limit the number of pages to extend by to some value, as the
  * buffers for all the extended pages need to, temporarily, be pinned. For now
- * we define HEAP_MAX_EXTEND_PAGES to be 64 buffers, it's hard to see
+ * we define MAX_BUFFERS_TO_EXTEND_BY to be 64 buffers, it's hard to see
  * benefits with higher numbers. This partially is because copyfrom.c's
  * MAX_BUFFERED_TUPLES / MAX_BUFFERED_BYTES prevents larger multi_inserts.
  *
@@ -239,7 +239,8 @@ static Buffer
 RelationAddBlocks(Relation relation, BulkInsertState bistate,
 				  int num_pages, bool use_fsm, bool *did_unlock)
 {
-	Buffer		victim_buffers[HEAP_MAX_EXTEND_PAGES];
+#define MAX_BUFFERS_TO_EXTEND_BY 64
+	Buffer		victim_buffers[MAX_BUFFERS_TO_EXTEND_BY];
 	BlockNumber first_block = InvalidBlockNumber;
 	BlockNumber last_block = InvalidBlockNumber;
 	uint32		extend_by_pages;
@@ -300,19 +301,11 @@ RelationAddBlocks(Relation relation, BulkInsertState bistate,
 		if (bistate)
 			extend_by_pages = Max(extend_by_pages, bistate->already_extended_by);
 
-		/* Extra pages can be advertised to other inserters via the FSM. */
-		if (use_fsm && relation->rd_options)
-		{
-			StdRdOptions *opts = (StdRdOptions *) relation->rd_options;
-
-			extend_by_pages = Max(extend_by_pages, (uint32) opts->heap_extend_min_pages);
-		}
-
 		/*
-		 * Can't extend by more than HEAP_MAX_EXTEND_PAGES, we need to pin
+		 * Can't extend by more than MAX_BUFFERS_TO_EXTEND_BY, we need to pin
 		 * them all concurrently.
 		 */
-		extend_by_pages = Min(extend_by_pages, HEAP_MAX_EXTEND_PAGES);
+		extend_by_pages = Min(extend_by_pages, MAX_BUFFERS_TO_EXTEND_BY);
 	}
 
 	/*
@@ -342,7 +335,7 @@ RelationAddBlocks(Relation relation, BulkInsertState bistate,
 	 * so that we are sure that nobody has inserted into the page
 	 * concurrently.
 	 *
-	 * With the current HEAP_MAX_EXTEND_PAGES there's no danger of
+	 * With the current MAX_BUFFERS_TO_EXTEND_BY there's no danger of
 	 * [auto]vacuum trying to truncate later pages as REL_TRUNCATE_MINIMUM is
 	 * way larger.
 	 */
@@ -438,6 +431,7 @@ RelationAddBlocks(Relation relation, BulkInsertState bistate,
 	}
 
 	return buffer;
+#undef MAX_BUFFERS_TO_EXTEND_BY
 }
 
 /*

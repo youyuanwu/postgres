@@ -10,24 +10,6 @@ CREATE TABLE reloptions_test2(i INT) WITH (fillfactor=110);
 CREATE TABLE reloptions_test2(i INT) WITH (autovacuum_analyze_scale_factor = -10.0);
 CREATE TABLE reloptions_test2(i INT) WITH (autovacuum_analyze_scale_factor = 110.0);
 
--- Heap extension batches publish spare pages in the FSM.
-CREATE TABLE heap_extend_test(pad text STORAGE PLAIN)
-  WITH (heap_extend_min_pages=8, autovacuum_enabled=false);
-ALTER TABLE heap_extend_test SET (heap_extend_min_pages=0);
-ALTER TABLE heap_extend_test SET (heap_extend_min_pages=65);
-INSERT INTO heap_extend_test VALUES (repeat('x', current_setting('block_size')::int / 4));
-COPY (SELECT pg_relation_size('heap_extend_test') / current_setting('block_size')::int) TO STDOUT;
-INSERT INTO heap_extend_test SELECT repeat('x', current_setting('block_size')::int / 4)
-  FROM generate_series(1, 10);
-COPY (SELECT max((ctid::text::point)[0]) > 0,
-             pg_relation_size('heap_extend_test') / current_setting('block_size')::int
-      FROM heap_extend_test) TO STDOUT;
-TRUNCATE heap_extend_test;
-ALTER TABLE heap_extend_test RESET (heap_extend_min_pages);
-INSERT INTO heap_extend_test VALUES ('x');
-COPY (SELECT pg_relation_size('heap_extend_test') / current_setting('block_size')::int) TO STDOUT;
-DROP TABLE heap_extend_test;
-
 -- Fail when option and namespace do not exist
 CREATE TABLE reloptions_test2(i INT) WITH (not_existing_option=2);
 CREATE TABLE reloptions_test2(i INT) WITH (not_existing_namespace.fillfactor=2);

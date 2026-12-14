@@ -356,12 +356,10 @@ typedef struct StdRdOptions
 	 * to freeze. 0 if disabled, -1 if unspecified.
 	 */
 	double		vacuum_max_eager_freeze_failure_rate;
-	int			heap_extend_min_pages;	/* requested minimum for FSM-backed heap growth */
 } StdRdOptions;
 
 #define HEAP_MIN_FILLFACTOR			10
 #define HEAP_DEFAULT_FILLFACTOR		100
-#define HEAP_MAX_EXTEND_PAGES		64
 
 /*
  * RelationGetToastTupleTarget
