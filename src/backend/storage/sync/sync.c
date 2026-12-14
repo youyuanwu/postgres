@@ -75,6 +75,31 @@ static MemoryContext pendingOpsCxt; /* context for the above  */
 static CycleCtr sync_cycle_ctr = 0;
 static CycleCtr checkpoint_cycle_ctr = 0;
 
+typedef struct CheckpointSyncEntry
+{
+	CheckpointSyncCallback callback;
+	struct CheckpointSyncEntry *next;
+} CheckpointSyncEntry;
+
+static CheckpointSyncEntry *checkpoint_sync_callbacks = NULL;
+
+void
+RegisterCheckpointSyncCallback(CheckpointSyncCallback callback)
+{
+	CheckpointSyncEntry *entry;
+
+	if (!process_shared_preload_libraries_in_progress || callback == NULL)
+		elog(ERROR, "checkpoint sync callbacks must be registered during shared preload");
+	for (entry = checkpoint_sync_callbacks; entry != NULL; entry = entry->next)
+		if (entry->callback == callback)
+			elog(ERROR, "checkpoint sync callback already registered");
+
+	entry = MemoryContextAlloc(TopMemoryContext, sizeof(*entry));
+	entry->callback = callback;
+	entry->next = checkpoint_sync_callbacks;
+	checkpoint_sync_callbacks = entry;
+}
+
 /* Intervals for calling AbsorbSyncRequests */
 #define FSYNCS_PER_ABSORB		10
 #define UNLINKS_PER_ABSORB		10
@@ -471,6 +496,14 @@ ProcessSyncRequests(void)
 	CheckpointStats.ckpt_longest_sync = longest;
 	CheckpointStats.ckpt_agg_sync_time = total_elapsed;
 
+	/* External stores must finish their own barriers before we report success. */
+	if (checkpoint_sync_callbacks)
+	{
+		HOLD_INTERRUPTS();
+		for (CheckpointSyncEntry *entry = checkpoint_sync_callbacks; entry; entry = entry->next)
+			entry->callback();
+		RESUME_INTERRUPTS();
+	}
 	/* Flag successful completion of ProcessSyncRequests */
 	sync_in_progress = false;
 }
