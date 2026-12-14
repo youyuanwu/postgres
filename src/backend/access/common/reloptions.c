@@ -198,6 +198,15 @@ static relopt_int intRelOpts[] =
 	},
 	{
 		{
+			"heap_extend_min_pages",
+			"Minimum pages to request when extending a heap using its free space map",
+			RELOPT_KIND_HEAP,
+			ShareUpdateExclusiveLock
+		},
+		1, 1, HEAP_MAX_EXTEND_PAGES
+	},
+	{
+		{
 			"fillfactor",
 			"Packs btree index pages only to this percentage",
 			RELOPT_KIND_BTREE,
@@ -2076,6 +2085,7 @@ default_reloptions(Datum reloptions, bool validate, relopt_kind kind)
 {
 	static const relopt_parse_elt tab[] = {
 		{"fillfactor", RELOPT_TYPE_INT, offsetof(StdRdOptions, fillfactor)},
+		{"heap_extend_min_pages", RELOPT_TYPE_INT, offsetof(StdRdOptions, heap_extend_min_pages)},
 		{"autovacuum_enabled", RELOPT_TYPE_BOOL,
 		offsetof(StdRdOptions, autovacuum) + offsetof(AutoVacOpts, enabled)},
 		{"autovacuum_parallel_workers", RELOPT_TYPE_INT,
