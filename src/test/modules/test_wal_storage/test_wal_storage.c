@@ -18,6 +18,7 @@
 #include "miscadmin.h"
 #include "postmaster/walwriter.h"
 #include "replication/message.h"
+#include "storage/fd.h"
 
 PG_MODULE_MAGIC;
 
@@ -123,9 +124,31 @@ test_read(const WalStorageRead *request)
 		checkpoint_reads++;
 }
 
+/* Bound the test snapshot independently of preallocated segment lengths. */
+static int
+test_snapshot_read(XLogRecPtr page_lsn, int len, char *page)
+{
+	XLogSegNo	segno;
+	char		path[MAXPGPATH];
+	int			fd;
+	int			nread;
+
+	XLByteToSeg(page_lsn, segno, wal_segment_size);
+	XLogFilePath(path, 1, segno, wal_segment_size);
+	fd = BasicOpenFile(path, O_RDONLY | PG_BINARY);
+	if (fd < 0)
+		elog(FATAL, "could not open test snapshot segment: %m");
+	nread = pg_pread(fd, page, len, XLogSegmentOffset(page_lsn, wal_segment_size));
+	if (close(fd) != 0)
+		elog(FATAL, "could not close test snapshot segment: %m");
+	return nread;
+}
+
 static void
 test_finish_recovery(const WalStorageRecovery *result)
 {
+	const char *end = getenv("PG_TEST_WAL_END");
+
 	if (checkpoint_reads == 0 || result->tli == 0 ||
 		XLogRecPtrIsInvalid(result->record_end) ||
 		result->insert_lsn != (XLogRecPtrIsValid(result->missing_continuation)
@@ -133,6 +156,22 @@ test_finish_recovery(const WalStorageRecovery *result)
 		elog(FATAL, "invalid WAL storage recovery result");
 	elog(LOG, "test_wal_storage: recovered through %X/%08X",
 		 LSN_FORMAT_ARGS(result->record_end));
+	if (end)
+	{
+		WalStorageEvidence ev;
+		const char *mode = getenv("PG_TEST_WAL_STORAGE");
+		WalStorageBootstrapReader reader = test_snapshot_read;
+
+		if (mode && strcmp(mode, "evidence_short") == 0)
+			reader = test_short_bootstrap;
+		WalStorageValidateRecovery(strtou64(end, NULL, 10), reader, &ev);
+		elog(LOG, "test_wal_storage: %s previous " UINT64_FORMAT
+			 " rejected " UINT64_FORMAT " length %u missing " UINT64_FORMAT
+			 " insert " UINT64_FORMAT,
+			 ev.stop == WAL_STORAGE_COMPLETE ? "complete" : "incomplete",
+			 ev.previous_record, ev.record_start, ev.total_len,
+			 ev.first_unavailable, result->insert_lsn);
+	}
 }
 
 void

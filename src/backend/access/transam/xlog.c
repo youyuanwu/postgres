@@ -6227,18 +6227,7 @@ StartupXLOG(void)
 
 #ifdef USE_WAL_STORAGE_MANAGER
 	if (!ArchiveRecoveryRequested && GetWalStorageProvider())
-	{
-		const WalStorageRecovery result =
-		{
-			.tli = newTLI,
-			.record_end = endOfRecoveryInfo->endOfLog,
-			.insert_lsn = EndOfLog,
-			.aborted_record = abortedRecPtr,
-			.missing_continuation = missingContrecPtr
-		};
-
-		GetWalStorageProvider()->finish_recovery(&result);
-	}
+		WalStorageFinishRecovery(endOfRecoveryInfo, newTLI, EndOfLog);
 #endif
 
 	/*

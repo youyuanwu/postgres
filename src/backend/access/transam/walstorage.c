@@ -13,12 +13,15 @@
 #include "access/xlog.h"
 #include "access/xlog_internal.h"
 #include "access/xlogreader.h"
+#include "access/xlogrecovery.h"
 #include "catalog/pg_control.h"
 #include "common/controldata_utils.h"
 #include "miscadmin.h"
 #include "storage/fd.h"
 
 static WalStorageProvider provider;
+static const EndOfWalRecoveryInfo *finishing;
+static const WalStorageRecovery *decision;
 
 void
 RegisterWalStorageProvider(const WalStorageProvider *callbacks)
@@ -49,6 +52,165 @@ const WalStorageProvider *
 GetWalStorageProvider(void)
 {
 	return provider.write ? &provider : NULL;
+}
+
+void
+WalStorageFinishRecovery(const EndOfWalRecoveryInfo *info, TimeLineID tli,
+						 XLogRecPtr insert_lsn)
+{
+	const WalStorageRecovery result = {
+		.tli = tli,
+		.record_end = info->endOfLog,
+		.insert_lsn = insert_lsn,
+		.aborted_record = info->abortedRecPtr,
+		.missing_continuation = info->missingContrecPtr
+	};
+
+	finishing = info;
+	decision = &result;
+	provider.finish_recovery(&result);
+	decision = NULL;
+	finishing = NULL;
+}
+
+typedef struct RecoverySnapshot
+{
+	XLogRecPtr	end;
+	WalStorageBootstrapReader read;
+} RecoverySnapshot;
+
+/* An inaccessible byte inside the snapshot is never an end-of-WAL signal. */
+static int
+snapshot_read_page(XLogReaderState *reader, XLogRecPtr page, int required,
+				   XLogRecPtr record, char *buf)
+{
+	RecoverySnapshot *snapshot = reader->private_data;
+	int			len;
+
+	if (page >= snapshot->end || snapshot->end - page < required)
+		elog(FATAL, "missing required WAL in recovery snapshot");
+	len = Min(XLOG_BLCKSZ, snapshot->end - page);
+	memset(buf, 0, XLOG_BLCKSZ);
+	if (snapshot->read(page, len, buf) != len ||
+		((XLogPageHeader) buf)->xlp_tli != decision->tli)
+		elog(FATAL, "invalid WAL recovery snapshot page");
+	reader->seg.ws_tli = decision->tli;
+	return len;
+}
+
+/*
+ * Account for the rejected record from the fixed snapshot, not from the
+ * decoder's error text or the zero-filled end of a native segment.  Never
+ * allocate based on an unverified length.  If the record fits, even a CRC
+ * failure on its last byte is corruption, not evidence for shortening WAL.
+ */
+static void
+verify_fragment(XLogReaderState *reader, XLogRecPtr end, WalStorageEvidence *ev)
+{
+	XLogRecPtr	pos = decision->record_end;
+	XLogRecPtr	missing = InvalidXLogRecPtr;
+	XLogRecord	header = {0};
+	uint32		copied = 0;
+
+	if (finishing->rejectedAt != pos)
+		elog(FATAL, "WAL recovery did not stop at the rejected record");
+	while (pos < end)
+	{
+		uint32		offset = pos % XLOG_BLCKSZ;
+		XLogRecPtr	page = pos - offset;
+		XLogPageHeader hdr = (XLogPageHeader) reader->readBuf;
+		int			size = XLogSegmentOffset(page, wal_segment_size) == 0 ?
+			SizeOfXLogLongPHD : SizeOfXLogShortPHD;
+		int			len;
+		uint32		n;
+
+		len = snapshot_read_page(reader, page, size, pos, reader->readBuf);
+		if (XLogPageHeaderSize(hdr) != size ||
+			!XLogReaderValidatePageHeader(reader, page, reader->readBuf))
+			elog(FATAL, "invalid page in rejected WAL record");
+		if (offset == 0)
+		{
+			if (hdr->xlp_info & XLP_FIRST_IS_OVERWRITE_CONTRECORD ||
+				!!(hdr->xlp_info & XLP_FIRST_IS_CONTRECORD) != (copied != 0) ||
+				hdr->xlp_rem_len != (copied ? header.xl_tot_len - copied : 0))
+				elog(FATAL, "invalid continuation in rejected WAL record");
+			offset = size;
+			pos += size;
+		}
+		if (!copied)
+			ev->record_start = pos;
+		n = len - offset;
+		if (copied < SizeOfXLogRecord)
+			memcpy((char *) &header + copied, reader->readBuf + offset,
+				   Min(n, SizeOfXLogRecord - copied));
+		copied += n;
+		pos += n;
+		if (copied >= sizeof(header.xl_tot_len))
+		{
+			if (header.xl_tot_len < SizeOfXLogRecord ||
+				header.xl_tot_len > XLogRecordMaxSize ||
+				header.xl_tot_len <= copied)
+				elog(FATAL, "rejected WAL record is not an incomplete tail");
+			ev->total_len = header.xl_tot_len;
+		}
+		if (pos % XLOG_BLCKSZ == 0)
+			missing = pos;
+	}
+	if (!copied ||
+		(copied > offsetof(XLogRecord, xl_prev) &&
+		 memcmp(&header.xl_prev, &ev->previous_record,
+				Min(sizeof(XLogRecPtr), copied - offsetof(XLogRecord, xl_prev))) != 0) ||
+		(copied > offsetof(XLogRecord, xl_rmid) && !RmgrIdIsValid(header.xl_rmid)))
+		elog(FATAL, "invalid rejected WAL record header");
+	if (decision->missing_continuation != missing ||
+		decision->aborted_record != (missing ? ev->record_start : InvalidXLogRecPtr) ||
+		decision->insert_lsn != (missing ? missing : decision->record_end))
+		elog(FATAL, "WAL recovery insertion point does not match the missing continuation");
+	ev->stop = WAL_STORAGE_INCOMPLETE;
+	ev->first_unavailable = end;
+}
+
+/*
+ * Check startup's decision against a provider-supplied, integrity-checked
+ * snapshot.  This independent reader cannot steer redo or change insertion.
+ */
+void
+WalStorageValidateRecovery(XLogRecPtr durable_end, WalStorageBootstrapReader read_page,
+						   WalStorageEvidence *evidence)
+{
+	RecoverySnapshot snapshot = {durable_end, read_page};
+	XLogReaderState *reader;
+	WalStorageEvidence ev = {0};
+	char	   *error = NULL;
+
+	if (!AmStartupProcess() || !finishing || !read_page || !evidence ||
+		decision->tli != finishing->lastRecTLI ||
+		durable_end < decision->insert_lsn || durable_end < decision->record_end)
+		elog(FATAL, "invalid WAL recovery snapshot boundary");
+	ev.previous_record = finishing->lastRec;
+	reader = XLogReaderAllocate(wal_segment_size, NULL,
+								XL_ROUTINE(.page_read = snapshot_read_page), &snapshot);
+	if (!reader)
+		elog(FATAL, "could not allocate WAL recovery snapshot reader");
+	reader->system_identifier = GetSystemIdentifier();
+	XLogBeginRead(reader, ev.previous_record);
+	if (!XLogReadRecord(reader, &error) || reader->ReadRecPtr != ev.previous_record ||
+		reader->EndRecPtr != decision->record_end ||
+		reader->record->header.xl_crc != finishing->lastRecCRC ||
+		(finishing->lastPage &&
+		 memcmp(reader->readBuf, finishing->lastPage,
+				decision->record_end % XLOG_BLCKSZ) != 0))
+		elog(FATAL, "WAL recovery snapshot does not match the last complete record");
+
+	if (durable_end > decision->record_end)
+		verify_fragment(reader, durable_end, &ev);
+	else if (decision->aborted_record || decision->missing_continuation ||
+			 decision->insert_lsn != durable_end)
+		elog(FATAL, "inconsistent complete WAL recovery boundary");
+	else
+		ev.stop = WAL_STORAGE_COMPLETE;
+	XLogReaderFree(reader);
+	*evidence = ev;
 }
 
 /*

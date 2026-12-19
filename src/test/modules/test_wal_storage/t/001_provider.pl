@@ -73,4 +73,89 @@ for my $operation ('write', 'flush')
 }
 $node->stop;
 
+my $tail = PostgreSQL::Test::Cluster->new('tail');
+my $size = 1024 * 1024;
+$tail->init(extra => ['--wal-segsize=1']);
+$tail->append_conf('postgresql.conf', q{
+shared_preload_libraries = 'test_wal_storage'
+wal_level = minimal
+autovacuum = off
+checkpoint_timeout = '30min'
+});
+$tail->start;
+
+sub message_end
+{
+	my ($len) = @_;
+	return $tail->safe_psql('postgres',
+		"SELECT pg_logical_emit_message(false, 'tail', repeat('x', $len), true) - '0/0'");
+}
+
+sub verify_tail
+{
+	my ($end, $success, $pattern, $description) = @_;
+	local $ENV{PG_TEST_WAL_END} = $end;
+	my $offset = -s $tail->logfile;
+	is(!!$tail->start(fail_ok => 1), !!$success, $description);
+	ok($tail->log_contains($pattern, $offset), 'expected snapshot evidence');
+}
+
+$tail->safe_psql('postgres', 'CHECKPOINT; SELECT pg_switch_wal()');
+my $prev = message_end(5);
+my $start = message_end(5);
+my $end = message_end(128);
+my $later = message_end(5);
+$tail->stop('immediate');
+$tail->write_wal(1, $end - 8, $size, '!');
+verify_tail($later, 0, qr/rejected WAL record is not an incomplete tail/,
+	'never discard a complete CRC failure and later WAL');
+verify_tail($start - 1, 0, qr/invalid WAL recovery snapshot boundary/,
+	'reject a snapshot missing previously replayed WAL');
+
+# Keep just two bytes of the next record header.
+$tail->write_wal(1, $start + 2, $size, "\0" x ($later - $start - 2));
+my $cut = $start + 2;
+verify_tail($cut, 1,
+	qr/incomplete previous $prev rejected $start length 0 missing $cut insert $start/,
+	'partial xl_tot_len has no invented length');
+
+$tail->safe_psql('postgres', 'CHECKPOINT; SELECT pg_switch_wal()');
+$prev = message_end(5);
+$start = message_end(5);
+$end = message_end(128);
+$tail->stop('immediate');
+$cut = $start + 32;
+$tail->write_wal(1, $cut, $size, "\0" x ($end - $cut));
+verify_tail($cut, 1,
+	qr/incomplete previous $prev rejected $start length 1\d\d missing $cut insert $start/,
+	'validated length requires more data than the partial payload');
+
+$tail->safe_psql('postgres', 'CHECKPOINT; SELECT pg_switch_wal()');
+$prev = message_end(5);
+$start = message_end(5);
+$end = message_end(1100000);
+my $boundary = int($end / $size) * $size;
+my $last = $tail->safe_psql('postgres',
+	"SELECT pg_walfile_name('0/0'::pg_lsn + $end)");
+$tail->stop('immediate');
+rename($tail->data_dir . "/pg_wal/$last", $tail->basedir . '/withheld')
+  or die "could not withhold test continuation: $!";
+verify_tail($boundary, 1,
+	qr/incomplete previous $prev rejected $start length 11000\d+ missing $boundary insert $boundary/,
+	'retain earlier fragments up to the missing segment');
+
+$tail->safe_psql('postgres', 'CHECKPOINT; SELECT pg_switch_wal()');
+$prev = message_end(5);
+$end = message_end(5);
+$tail->stop('immediate');
+{
+	local $ENV{PG_TEST_WAL_STORAGE} = 'evidence_short';
+	verify_tail($end, 0, qr/invalid WAL recovery snapshot page/,
+		'short provider reads are never evidence of a clean end');
+}
+verify_tail($end, 1,
+	qr/: complete previous $prev rejected 0 length 0 missing 0 insert $end/,
+	'complete prefix has no stale rejected record');
+$tail->stop;
+
 done_testing();

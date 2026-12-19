@@ -199,6 +199,10 @@ typedef struct
 	 */
 	XLogRecPtr	abortedRecPtr;
 	XLogRecPtr	missingContrecPtr;
+#ifdef USE_WAL_STORAGE_MANAGER
+	XLogRecPtr	rejectedAt;		/* decoder position before final re-read */
+	pg_crc32c	lastRecCRC;		/* also covers records ending on a boundary */
+#endif
 
 	/* short human-readable string describing why recovery ended */
 	char	   *recoveryStopReason;
@@ -212,6 +216,10 @@ typedef struct
 } EndOfWalRecoveryInfo;
 
 extern EndOfWalRecoveryInfo *FinishWalRecovery(void);
+#ifdef USE_WAL_STORAGE_MANAGER
+extern void WalStorageFinishRecovery(const EndOfWalRecoveryInfo *info,
+									 TimeLineID tli, XLogRecPtr insert_lsn);
+#endif
 extern void ShutdownWalRecovery(void);
 extern void RemovePromoteSignalFiles(void);
 

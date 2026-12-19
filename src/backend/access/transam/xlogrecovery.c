@@ -198,6 +198,7 @@ static WalStorageBootstrapReader bootstrapReader;
 static XLogRecPtr bootstrapCheckpoint;
 static XLogRecPtr bootstrapEnd;
 static const ControlFileData *bootstrapControl;
+static XLogRecPtr rejectedAt;
 
 void
 WalStorageUseBootstrapReader(XLogRecPtr checkpoint, XLogRecPtr end,
@@ -1532,6 +1533,13 @@ FinishWalRecovery(void)
 	}
 	XLogPrefetcherBeginRead(xlogprefetcher, lastRec);
 	(void) ReadRecord(xlogprefetcher, PANIC, false, lastRecTLI);
+#ifdef USE_WAL_STORAGE_MANAGER
+	if (!ArchiveRecoveryRequested && GetWalStorageProvider())
+	{
+		result->rejectedAt = rejectedAt;
+		result->lastRecCRC = xlogreader->record->header.xl_crc;
+	}
+#endif
 	endOfLog = xlogreader->EndRecPtr;
 
 	/*
@@ -3187,6 +3195,10 @@ ReadRecord(XLogPrefetcher *xlogprefetcher, int emode,
 
 		record = XLogPrefetcherReadRecord(xlogprefetcher, &errormsg);
 #ifdef USE_WAL_STORAGE_MANAGER
+		/* Preserve the failed decode, not a speculative prefetch position. */
+		if (!record && !ArchiveRecoveryRequested && !fetching_ckpt && emode == LOG)
+			rejectedAt = xlogreader->currRecPtr;
+
 		/* Also check the final re-read used to initialize the insertion page. */
 		if (bootstrapReader &&
 			(!record || xlogreader->ReadRecPtr != bootstrapCheckpoint ||

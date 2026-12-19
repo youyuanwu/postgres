@@ -90,6 +90,26 @@ extern XLogRecPtr WalStorageBootstrapEnd(XLogRecPtr *checkpoint);
 typedef int (*WalStorageBootstrapReader) (XLogRecPtr page_lsn, int len, char *page);
 extern void WalStorageUseBootstrapReader(XLogRecPtr checkpoint, XLogRecPtr end,
 										 WalStorageBootstrapReader reader);
+
+/* Optional, inside finish_recovery only.  Never infer EOF from native I/O. */
+typedef enum WalStorageStop
+{
+	WAL_STORAGE_COMPLETE = 1,
+	WAL_STORAGE_INCOMPLETE
+} WalStorageStop;
+
+typedef struct WalStorageEvidence
+{
+	WalStorageStop stop;
+	XLogRecPtr	previous_record;
+	XLogRecPtr	record_start;
+	XLogRecPtr	first_unavailable;
+	uint32		total_len;		/* zero if xl_tot_len itself is incomplete */
+} WalStorageEvidence;
+
+extern void WalStorageValidateRecovery(XLogRecPtr durable_end,
+									   WalStorageBootstrapReader reader,
+									   WalStorageEvidence *evidence);
 extern void WalStorageNativeWrite(const WalStorageWrite *request);
 extern void WalStorageNativeFlush(TimeLineID tli, XLogRecPtr end_lsn);
 extern int	WalStorageNativeRead(const WalStorageRead *request);
