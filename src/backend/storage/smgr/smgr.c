@@ -61,6 +61,7 @@
  *
  *-------------------------------------------------------------------------
  */
+#define SMGR_IMPLEMENTATION
 #include "postgres.h"
 
 #include "access/xlogutils.h"
@@ -73,61 +74,21 @@
 #include "storage/smgr.h"
 #include "utils/hsearch.h"
 #include "utils/inval.h"
+#ifdef USE_PG_SPD
+#include "utils/memutils.h"
+#endif
 
 
-/*
- * This struct of function pointers defines the API between smgr.c and
- * any individual storage manager module.  Note that smgr subfunctions are
- * generally expected to report problems via elog(ERROR).  An exception is
- * that smgr_unlink should use elog(WARNING), rather than erroring out,
- * because we normally unlink relations during post-commit/abort cleanup,
- * and so it's too late to raise an error.  Also, various conditions that
- * would normally be errors should be allowed during bootstrap and/or WAL
- * recovery --- see comments in md.c for details.
- */
-typedef struct f_smgr
-{
-	void		(*smgr_init) (void);	/* may be NULL */
-	void		(*smgr_shutdown) (void);	/* may be NULL */
-	void		(*smgr_open) (SMgrRelation reln);
-	void		(*smgr_close) (SMgrRelation reln, ForkNumber forknum);
-	void		(*smgr_create) (SMgrRelation reln, ForkNumber forknum,
-								bool isRedo);
-	bool		(*smgr_exists) (SMgrRelation reln, ForkNumber forknum);
-	void		(*smgr_unlink) (RelFileLocatorBackend rlocator, ForkNumber forknum,
-								bool isRedo);
-	void		(*smgr_extend) (SMgrRelation reln, ForkNumber forknum,
-								BlockNumber blocknum, const void *buffer, bool skipFsync);
-	void		(*smgr_zeroextend) (SMgrRelation reln, ForkNumber forknum,
-									BlockNumber blocknum, int nblocks, bool skipFsync);
-	bool		(*smgr_prefetch) (SMgrRelation reln, ForkNumber forknum,
-								  BlockNumber blocknum, int nblocks);
-	uint32		(*smgr_maxcombine) (SMgrRelation reln, ForkNumber forknum,
-									BlockNumber blocknum);
-	void		(*smgr_readv) (SMgrRelation reln, ForkNumber forknum,
-							   BlockNumber blocknum,
-							   void **buffers, BlockNumber nblocks);
-	void		(*smgr_startreadv) (PgAioHandle *ioh,
-									SMgrRelation reln, ForkNumber forknum,
-									BlockNumber blocknum,
-									void **buffers, BlockNumber nblocks);
-	void		(*smgr_writev) (SMgrRelation reln, ForkNumber forknum,
-								BlockNumber blocknum,
-								const void **buffers, BlockNumber nblocks,
-								bool skipFsync);
-	void		(*smgr_writeback) (SMgrRelation reln, ForkNumber forknum,
-								   BlockNumber blocknum, BlockNumber nblocks);
-	BlockNumber (*smgr_nblocks) (SMgrRelation reln, ForkNumber forknum);
-	void		(*smgr_truncate) (SMgrRelation reln, ForkNumber forknum,
-								  BlockNumber old_blocks, BlockNumber nblocks);
-	void		(*smgr_immedsync) (SMgrRelation reln, ForkNumber forknum);
-	void		(*smgr_registersync) (SMgrRelation reln, ForkNumber forknum);
-	int			(*smgr_fd) (SMgrRelation reln, ForkNumber forknum, BlockNumber blocknum, uint32 *off);
-} f_smgr;
-
+#ifdef USE_PG_SPD
+static const f_smgr smgr_builtin[] = {
+#else
 static const f_smgr smgrsw[] = {
+#endif
 	/* magnetic disk */
 	{
+#ifdef USE_PG_SPD
+		.smgr_name = "md",
+#endif
 		.smgr_init = mdinit,
 		.smgr_shutdown = NULL,
 		.smgr_open = mdopen,
@@ -151,7 +112,68 @@ static const f_smgr smgrsw[] = {
 	}
 };
 
+#ifdef USE_PG_SPD
+static const f_smgr *smgrsw = smgr_builtin;
+static int	NSmgr = lengthof(smgr_builtin);
+
+/*
+ * Register only during shared preload, so every child inherits the same
+ * dispatch table and IDs.  Copy the table into postmaster-lifetime memory;
+ * callers must not retain pointers returned by smgrget() across registration.
+ */
+int
+smgrregister(const f_smgr *smgr)
+{
+	f_smgr	   *new_smgrsw;
+
+	if (!process_shared_preload_libraries_in_progress)
+		ereport(ERROR,
+				(errmsg("storage managers must be registered during shared preload")));
+
+	if (smgr == NULL || smgr->smgr_name == NULL ||
+		smgr->smgr_open == NULL || smgr->smgr_close == NULL ||
+		smgr->smgr_create == NULL || smgr->smgr_exists == NULL ||
+		smgr->smgr_unlink == NULL || smgr->smgr_extend == NULL ||
+		smgr->smgr_zeroextend == NULL || smgr->smgr_prefetch == NULL ||
+		smgr->smgr_maxcombine == NULL || smgr->smgr_readv == NULL ||
+		smgr->smgr_startreadv == NULL || smgr->smgr_writev == NULL ||
+		smgr->smgr_writeback == NULL || smgr->smgr_nblocks == NULL ||
+		smgr->smgr_truncate == NULL || smgr->smgr_immedsync == NULL ||
+		smgr->smgr_registersync == NULL || smgr->smgr_fd == NULL ||
+		smgr->smgr_owns == NULL)
+		ereport(ERROR,
+				(errmsg("incomplete storage manager callback table")));
+
+	for (int i = 0; i < NSmgr; i++)
+	{
+		if (strcmp(smgr->smgr_name, smgrsw[i].smgr_name) == 0)
+			ereport(ERROR,
+					(errmsg("storage manager \"%s\" is already registered",
+							smgr->smgr_name)));
+	}
+
+	new_smgrsw = MemoryContextAlloc(TopMemoryContext,
+								   mul_size(sizeof(f_smgr), NSmgr + 1));
+	memcpy(new_smgrsw, smgrsw, sizeof(f_smgr) * NSmgr);
+	new_smgrsw[NSmgr] = *smgr;
+	new_smgrsw[NSmgr].smgr_name = MemoryContextStrdup(TopMemoryContext,
+												  smgr->smgr_name);
+	if (smgrsw != smgr_builtin)
+		pfree((void *) smgrsw);
+	smgrsw = new_smgrsw;
+	return NSmgr++;
+}
+
+const f_smgr *
+smgrget(int which)
+{
+	if (which < 0 || which >= NSmgr)
+		elog(ERROR, "invalid storage manager ID %d", which);
+	return &smgrsw[which];
+}
+#else
 static const int NSmgr = lengthof(smgrsw);
+#endif
 
 /*
  * Each backend has a hashtable that stores all extant SMgrRelation objects.
@@ -273,7 +295,19 @@ smgropen(RelFileLocator rlocator, ProcNumber backend)
 		reln->smgr_targblock = InvalidBlockNumber;
 		for (int i = 0; i <= MAX_FORKNUM; ++i)
 			reln->smgr_cached_nblocks[i] = InvalidBlockNumber;
+#ifdef USE_PG_SPD
+		reln->smgr_which = SMGR_MD;
+		for (int i = NSmgr - 1; i > SMGR_MD; i--)
+		{
+			if (smgrsw[i].smgr_owns(brlocator))
+			{
+				reln->smgr_which = i;
+				break;
+			}
+		}
+#else
 		reln->smgr_which = 0;	/* we only have md.c at present */
+#endif
 
 		/* it is not pinned yet */
 		reln->pincount = 0;
@@ -1080,10 +1114,19 @@ smgr_aio_reopen(PgAioHandle *ioh)
 	else
 		procno = INVALID_PROC_NUMBER;
 
+#ifdef USE_PG_SPD
+	if (pgaio_io_get_op(ioh) == PGAIO_OP_SMGR_READV)
+		return;					/* no file descriptor to reopen */
+#endif
+
 	reln = smgropen(sd->smgr.rlocator, procno);
 	switch (pgaio_io_get_op(ioh))
 	{
 		case PGAIO_OP_INVALID:
+#ifdef USE_PG_SPD
+		case PGAIO_OP_READV_SYNC:
+		case PGAIO_OP_SMGR_READV:
+#endif
 			pg_unreachable();
 			break;
 		case PGAIO_OP_READV:
@@ -1096,6 +1139,36 @@ smgr_aio_reopen(PgAioHandle *ioh)
 			break;
 	}
 }
+
+#ifdef USE_PG_SPD
+static PgAioResult
+smgr_readv_complete(PgAioHandle *ioh, PgAioResult result, uint8 cb_data)
+{
+	if (result.result != pgaio_io_get_target_data(ioh)->smgr.nblocks)
+	{
+		result.status = PGAIO_RS_ERROR;
+		result.id = PGAIO_HCB_SMGR_READV;
+		result.result = 0;
+		pgaio_result_report(result, pgaio_io_get_target_data(ioh), LOG_SERVER_ONLY);
+	}
+	return result;
+}
+
+static void
+smgr_readv_report(PgAioResult result, const PgAioTargetData *td, int elevel)
+{
+	ereport(elevel,
+			errcode(ERRCODE_IO_ERROR),
+			errmsg("external storage read failed for relation %u/%u/%u fork %d at block %u",
+				   td->smgr.rlocator.spcOid, td->smgr.rlocator.dbOid,
+				   td->smgr.rlocator.relNumber, td->smgr.forkNum, td->smgr.blockNum));
+}
+
+const PgAioHandleCallbacks aio_smgr_readv_cb = {
+	.complete_shared = smgr_readv_complete,
+	.report = smgr_readv_report,
+};
+#endif
 
 /*
  * Callback for the smgr AIO target, describing the target of the IO.

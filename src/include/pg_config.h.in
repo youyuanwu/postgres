@@ -735,6 +735,10 @@
 /* Define to 1 to build with PAM support. (--with-pam) */
 #undef USE_PAM
 
+/* Define to 1 to build with pg_spd storage manager support. (--enable-pg-spd)
+   */
+#undef USE_PG_SPD
+
 /* Define to 1 to use Arm PMULL CRC algorithms with a runtime check. */
 #undef USE_PMULL_CRC32C_WITH_RUNTIME_CHECK
 

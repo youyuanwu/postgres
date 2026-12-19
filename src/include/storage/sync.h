@@ -59,6 +59,12 @@ extern void InitSync(void);
 extern void SyncPreCheckpoint(void);
 extern void SyncPostCheckpoint(void);
 extern void ProcessSyncRequests(void);
+#ifdef USE_PG_SPD
+/* Required storage barriers registered by shared-preload extensions. */
+#define PG_SPD_CHECKPOINT_SYNC_CALLBACK 1
+typedef void (*CheckpointSyncCallback) (void);
+extern void RegisterCheckpointSyncCallback(CheckpointSyncCallback callback);
+#endif
 extern void RememberSyncRequest(const FileTag *ftag, SyncRequestType type);
 extern bool RegisterSyncRequest(const FileTag *ftag, SyncRequestType type,
 								bool retryOnError);

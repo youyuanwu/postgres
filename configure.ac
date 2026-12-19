@@ -241,6 +241,9 @@ PGAC_ARG_BOOL(enable, injection-points, no, [enable injection points (for testin
               [AC_DEFINE([USE_INJECTION_POINTS], 1, [Define to 1 to build with injection points. (--enable-injection-points)])])
 AC_SUBST(enable_injection_points)
 
+PGAC_ARG_BOOL(enable, pg-spd, no, [enable experimental pg_spd storage manager support],
+              [AC_DEFINE([USE_PG_SPD], 1, [Define to 1 to build with pg_spd storage manager support. (--enable-pg-spd)])])
+
 #
 # Block size
 #
