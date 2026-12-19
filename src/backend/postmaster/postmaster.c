@@ -1390,6 +1390,10 @@ PostmasterMain(int argc, char *argv[])
 	 */
 	AddToDataDirLockFile(LOCK_FILE_LINE_PM_STATUS, PM_STATUS_STARTING);
 
+#if defined(USE_WAL_STORAGE_MANAGER) && !defined(WIN32)
+	if (!CheckPostmasterChildren(false))
+		ereport(FATAL, (errmsg("extension child failed during startup")));
+#endif
 	UpdatePMState(PM_STARTUP);
 
 	/* Make sure we can perform I/O while starting up. */
@@ -2253,6 +2257,33 @@ handle_pm_child_exit_signal(SIGNAL_ARGS)
 	SetLatch(MyLatch);
 }
 
+#if defined(USE_WAL_STORAGE_MANAGER) && !defined(WIN32)
+static bool
+DispatchExtensionChildExit(int pid, int exitstatus)
+{
+	PostmasterChildExitAction action;
+
+	action = DispatchPostmasterChildExit(pid, exitstatus, false);
+	if (action == PM_CHILD_UNCLAIMED)
+		return false;
+	if (action == PM_CHILD_HANDLED)
+		return true;
+
+	/*
+	 * This is terminal even for status 0 or a concurrent backend crash.
+	 * Stop the other children as for a crash, but never restart them.
+	 */
+	LogChildExit(LOG, _("required extension child"), pid, exitstatus);
+	ereport(LOG, (errmsg("shutting down due to required extension child exit")));
+	connsAllowed = false;
+	if (Shutdown != ImmediateShutdown)
+		HandleFatalError(PMQUIT_FOR_CRASH, false);
+	FatalError = true;
+	Shutdown = ImmediateShutdown;
+	return true;
+}
+#endif
+
 /*
  * Cleanup after a child process dies.
  */
@@ -2573,6 +2604,10 @@ process_pm_child_exit(void)
 		{
 			CleanupBackend(pmchild, exitstatus);
 		}
+#if defined(USE_WAL_STORAGE_MANAGER) && !defined(WIN32)
+		else if (DispatchExtensionChildExit(pid, exitstatus))
+			continue;
+#endif
 
 		/*
 		 * We don't know anything about this child process.  That's highly
@@ -3268,6 +3303,10 @@ PostmasterStateMachine(void)
 		ShmemCallRequestCallbacks();
 		CreateSharedMemoryAndSemaphores();
 
+#if defined(USE_WAL_STORAGE_MANAGER) && !defined(WIN32)
+		if (!CheckPostmasterChildren(false))
+			ereport(FATAL, (errmsg("extension child failed during restart")));
+#endif
 		UpdatePMState(PM_STARTUP);
 
 		/* Make sure we can perform I/O while starting up. */
@@ -3701,6 +3740,10 @@ report_fork_failure_to_client(ClientSocket *client_sock, int errnum)
 static void
 ExitPostmaster(int status)
 {
+#if defined(USE_WAL_STORAGE_MANAGER) && !defined(WIN32)
+	if (!CheckPostmasterChildren(true))
+		status = 1;
+#endif
 #ifdef HAVE_PTHREAD_IS_THREADED_NP
 
 	/*

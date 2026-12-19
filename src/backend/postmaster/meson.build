@@ -17,3 +17,7 @@ backend_sources += files(
   'walsummarizer.c',
   'walwriter.c',
 )
+
+if get_option('wal_storage_manager')
+  backend_sources += files('childhooks.c')
+endif

@@ -29,4 +29,8 @@ OBJS = \
 	walsummarizer.o \
 	walwriter.o
 
+ifeq ($(enable_wal_storage_manager),yes)
+OBJS += childhooks.o
+endif
+
 include $(top_srcdir)/src/backend/common.mk

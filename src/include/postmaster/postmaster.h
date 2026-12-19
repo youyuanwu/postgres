@@ -16,6 +16,28 @@
 #include "lib/ilist.h"
 #include "miscadmin.h"
 
+#if defined(USE_WAL_STORAGE_MANAGER) && !defined(WIN32)
+typedef enum PostmasterChildExitAction
+{
+	PM_CHILD_UNCLAIMED,
+	PM_CHILD_HANDLED,
+	PM_CHILD_TERMINATE
+} PostmasterChildExitAction;
+
+/* Run in the postmaster, never in a signal handler.  Core alone calls waitpid. */
+typedef PostmasterChildExitAction (*PostmasterChildExitHook) (pid_t pid,
+															 int status,
+															 bool stop_requested);
+/* Return the direct child's PID, or zero.  Do not signal or wait here. */
+typedef pid_t (*PostmasterChildPidHook) (bool stopping);
+
+extern void RegisterPostmasterChildHooks(PostmasterChildExitHook exited,
+										 PostmasterChildPidHook child_pid);
+extern PostmasterChildExitAction DispatchPostmasterChildExit(pid_t pid, int status,
+															 bool stop_requested);
+extern bool CheckPostmasterChildren(bool stopping);
+#endif
+
 /*
  * A struct representing an active postmaster child process.  This is used
  * mainly to keep track of how many children we have and send them appropriate
