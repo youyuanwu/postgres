@@ -2377,7 +2377,7 @@ XLogFlushPages(TimeLineID tli, XLogRecPtr end_lsn)
 
 #ifdef USE_WAL_STORAGE_MANAGER
 /*
- * Version 1 still recovers from local files.  A provider that forgets to
+ * Version 2 still recovers from local files.  A provider that forgets to
  * delegate must not cause us to publish progress for unwritten WAL.
  * XLogWrite is non-reentrant and any failure here is a PANIC.
  */
@@ -6214,6 +6214,22 @@ StartupXLOG(void)
 		Assert(XLogRecPtrIsValid(abortedRecPtr));
 		EndOfLog = missingContrecPtr;
 	}
+
+#ifdef USE_WAL_STORAGE_MANAGER
+	if (!ArchiveRecoveryRequested && GetWalStorageProvider())
+	{
+		const WalStorageRecovery result =
+		{
+			.tli = newTLI,
+			.record_end = endOfRecoveryInfo->endOfLog,
+			.insert_lsn = EndOfLog,
+			.aborted_record = abortedRecPtr,
+			.missing_continuation = missingContrecPtr
+		};
+
+		GetWalStorageProvider()->finish_recovery(&result);
+	}
+#endif
 
 	/*
 	 * Prepare to write WAL starting at EndOfLog location, and init xlog

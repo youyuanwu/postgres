@@ -25,6 +25,10 @@ restart_after_crash = on
 for my $case (
 	['version', qr/incompatible WAL storage provider API version/],
 	['missing', qr/requires write and flush callbacks/],
+	['missing_read', qr/requires read and finish_recovery callbacks/],
+	['missing_finish', qr/requires read and finish_recovery callbacks/],
+	['skip_read', qr/did not delegate read/],
+	['double_read', qr/unexpected native WAL read delegation/],
 	['duplicate', qr/a WAL storage provider is already registered/])
 {
 	local $ENV{PG_TEST_WAL_STORAGE} = $case->[0];
@@ -46,7 +50,10 @@ $node->safe_psql('postgres', 'SELECT test_wal_storage()');
 pass('partial page, segment switch, buffered write and flush-only dispatch');
 $node->safe_psql('postgres', 'INSERT INTO committed VALUES (42)');
 $node->stop('immediate');
+my $crash_offset = -s $node->logfile;
 $node->start;
+ok($node->log_contains(qr/test_wal_storage: recovered through/, $crash_offset),
+	'startup provider read the checkpoint and reported the recovery boundary');
 is($node->safe_psql('postgres', 'TABLE committed'), '42',
 	'committed row survives crash recovery with native delegation');
 

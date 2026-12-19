@@ -14,7 +14,7 @@
 
 #include "access/xlogdefs.h"
 
-#define WAL_STORAGE_API_VERSION 1
+#define WAL_STORAGE_API_VERSION 2
 
 /*
  * One contiguous batch within a segment.  Native I/O writes whole pages,
@@ -33,23 +33,53 @@ typedef struct WalStorageWrite
 } WalStorageWrite;
 
 /*
- * Called in a critical section under WALWriteLock.  Return only on complete
- * success; report failures with ereport(PANIC).  A flush can cover writes
- * by another process.  Version 1 requires calling the matching native
- * function exactly once with the original arguments: segment management
- * and recovery still use local files.
+ * A local WAL page requested by the startup process.  Only inspect page
+ * bytes returned by WalStorageNativeRead(), never retain the buffer.
+ */
+typedef struct WalStorageRead
+{
+	TimeLineID	tli;
+	XLogRecPtr	page_lsn;
+	int			required;
+	bool		fetching_checkpoint;
+	const char *page;
+} WalStorageRead;
+
+/*
+ * Startup's decision before it enables insertion.  An incomplete continuation
+ * can make insert_lsn differ from the last complete record's end.  Neither
+ * value establishes an external store's durable end.
+ */
+typedef struct WalStorageRecovery
+{
+	TimeLineID	tli;
+	XLogRecPtr	record_end;
+	XLogRecPtr	insert_lsn;
+	XLogRecPtr	aborted_record;
+	XLogRecPtr	missing_continuation;
+} WalStorageRecovery;
+
+/*
+ * Write and flush run in a critical section under WALWriteLock.  A flush
+ * can cover writes by another process.  Read and finish_recovery run only
+ * during primary startup, outside archive/standby recovery.  All I/O must
+ * delegate exactly once with the original arguments.  The finish callback
+ * is notification only, not permission to truncate WAL.
  */
 typedef struct WalStorageProvider
 {
 	uint32		api_version;
 	void		(*write) (const WalStorageWrite *request);
 	void		(*flush) (TimeLineID tli, XLogRecPtr end_lsn);
+	void		(*read) (const WalStorageRead *request);
+	void		(*finish_recovery) (const WalStorageRecovery *result);
 } WalStorageProvider;
 
 extern void RegisterWalStorageProvider(const WalStorageProvider *provider);
 extern const WalStorageProvider *GetWalStorageProvider(void);
 extern void WalStorageNativeWrite(const WalStorageWrite *request);
 extern void WalStorageNativeFlush(TimeLineID tli, XLogRecPtr end_lsn);
+extern int	WalStorageNativeRead(const WalStorageRead *request);
 
 #endif							/* USE_WAL_STORAGE_MANAGER */
 #endif							/* WALSTORAGE_H */

@@ -32,6 +32,7 @@
 
 #include "access/timeline.h"
 #include "access/transam.h"
+#include "access/walstorage.h"
 #include "access/xact.h"
 #include "access/xlog_internal.h"
 #include "access/xlogarchive.h"
@@ -3259,6 +3260,36 @@ ReadRecord(XLogPrefetcher *xlogprefetcher, int emode,
 	}
 }
 
+#ifdef USE_WAL_STORAGE_MANAGER
+/*
+ * Only the startup process owns readFile.  Keep the descriptor and the
+ * actual read result private, including errno across extension callbacks.
+ */
+typedef struct PendingWalRead
+{
+	const WalStorageRead *request;
+	char	   *buf;
+	int			result;
+	int			saved_errno;
+} PendingWalRead;
+
+static PendingWalRead *pendingRead;
+
+int
+WalStorageNativeRead(const WalStorageRead *request)
+{
+	PendingWalRead *pending = pendingRead;
+
+	if (pending == NULL || request != pending->request)
+		elog(FATAL, "unexpected native WAL read delegation");
+	pendingRead = NULL;
+	pending->result = pg_pread(readFile, pending->buf, XLOG_BLCKSZ,
+							   (pgoff_t) readOff);
+	pending->saved_errno = errno;
+	return pending->result;
+}
+#endif
+
 /*
  * Read the XLOG page containing targetPagePtr into readBuf (if not read
  * already).  Returns number of bytes read, if the page is read successfully,
@@ -3396,7 +3427,31 @@ retry:
 	io_start = pgstat_prepare_io_time(track_wal_io_timing);
 
 	pgstat_report_wait_start(WAIT_EVENT_WAL_READ);
-	r = pg_pread(readFile, readBuf, XLOG_BLCKSZ, (pgoff_t) readOff);
+#ifdef USE_WAL_STORAGE_MANAGER
+	if (!ArchiveRecoveryRequested && readSource == XLOG_FROM_PG_WAL &&
+		GetWalStorageProvider())
+	{
+		const WalStorageRead request =
+		{
+			.tli = curFileTLI,
+			.page_lsn = targetPagePtr,
+			.required = reqLen,
+			.fetching_checkpoint = private->fetching_ckpt,
+			.page = readBuf
+		};
+		PendingWalRead pending = {&request, readBuf, 0, 0};
+
+		Assert(pendingRead == NULL);
+		pendingRead = &pending;
+		GetWalStorageProvider()->read(&request);
+		if (pendingRead != NULL)
+			elog(FATAL, "WAL storage provider did not delegate read");
+		r = pending.result;
+		errno = pending.saved_errno;
+	}
+	else
+#endif
+		r = pg_pread(readFile, readBuf, XLOG_BLCKSZ, (pgoff_t) readOff);
 	if (r != XLOG_BLCKSZ)
 	{
 		char		fname[MAXFNAMELEN];

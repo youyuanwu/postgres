@@ -21,10 +21,13 @@ PG_MODULE_MAGIC;
 static uint64 writes;
 static uint64 flushes;
 static uint64 segment_flushes;
+static uint64 checkpoint_reads;
 static XLogRecPtr last_write;
 static XLogRecPtr last_flush;
 static bool skip_write;
 static bool skip_flush;
+static bool skip_read;
+static bool double_read;
 
 static void
 test_write(const WalStorageWrite *request)
@@ -61,13 +64,44 @@ test_flush(TimeLineID tli, XLogRecPtr end_lsn)
 		segment_flushes++;
 }
 
+static void
+test_read(const WalStorageRead *request)
+{
+	int			nread;
+
+	if (skip_read)
+		return;
+	if (request->tli == 0 || request->page_lsn % XLOG_BLCKSZ != 0 ||
+		request->required <= 0 || request->required > XLOG_BLCKSZ)
+		elog(FATAL, "invalid WAL storage read request");
+	nread = WalStorageNativeRead(request);
+	if (double_read)
+		WalStorageNativeRead(request);
+	if (nread == XLOG_BLCKSZ && request->fetching_checkpoint)
+		checkpoint_reads++;
+}
+
+static void
+test_finish_recovery(const WalStorageRecovery *result)
+{
+	if (checkpoint_reads == 0 || result->tli == 0 ||
+		XLogRecPtrIsInvalid(result->record_end) ||
+		result->insert_lsn != (XLogRecPtrIsValid(result->missing_continuation)
+							   ? result->missing_continuation : result->record_end))
+		elog(FATAL, "invalid WAL storage recovery result");
+	elog(LOG, "test_wal_storage: recovered through %X/%08X",
+		 LSN_FORMAT_ARGS(result->record_end));
+}
+
 void
 _PG_init(void)
 {
 	WalStorageProvider provider = {
 		.api_version = WAL_STORAGE_API_VERSION,
 		.write = test_write,
-		.flush = test_flush
+		.flush = test_flush,
+		.read = test_read,
+		.finish_recovery = test_finish_recovery
 	};
 	const char *mode = getenv("PG_TEST_WAL_STORAGE");
 
@@ -75,6 +109,12 @@ _PG_init(void)
 		provider.api_version++;
 	if (mode && strcmp(mode, "missing") == 0)
 		provider.flush = NULL;
+	if (mode && strcmp(mode, "missing_read") == 0)
+		provider.read = NULL;
+	if (mode && strcmp(mode, "missing_finish") == 0)
+		provider.finish_recovery = NULL;
+	skip_read = mode && strcmp(mode, "skip_read") == 0;
+	double_read = mode && strcmp(mode, "double_read") == 0;
 	RegisterWalStorageProvider(&provider);
 	if (mode && strcmp(mode, "duplicate") == 0)
 		RegisterWalStorageProvider(&provider);

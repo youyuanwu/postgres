@@ -29,6 +29,9 @@ RegisterWalStorageProvider(const WalStorageProvider *callbacks)
 	if (callbacks->write == NULL || callbacks->flush == NULL)
 		ereport(ERROR,
 				(errmsg("WAL storage provider requires write and flush callbacks")));
+	if (callbacks->read == NULL || callbacks->finish_recovery == NULL)
+		ereport(ERROR,
+				(errmsg("WAL storage provider requires read and finish_recovery callbacks")));
 
 	provider = *callbacks;
 }
