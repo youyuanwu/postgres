@@ -852,6 +852,7 @@ enable_coverage
 enable_dtrace
 enable_tap_tests
 enable_injection_points
+enable_pg_spd
 with_blocksize
 with_segsize
 with_segsize_blocks
@@ -1554,6 +1555,7 @@ Optional Features:
   --enable-tap-tests      enable TAP tests (requires Perl and IPC::Run)
   --enable-injection-points
                           enable injection points (for testing)
+  --enable-pg-spd         enable experimental pg_spd storage manager support
   --enable-depend         turn on automatic dependency tracking
   --enable-cassert        enable assertion checks (for debugging)
   --disable-largefile     omit support for large files
@@ -3689,6 +3691,32 @@ else
 
 fi
 
+
+
+
+
+
+# Check whether --enable-pg-spd was given.
+if test "${enable_pg_spd+set}" = set; then :
+  enableval=$enable_pg_spd;
+  case $enableval in
+    yes)
+
+$as_echo "#define USE_PG_SPD 1" >>confdefs.h
+
+      ;;
+    no)
+      :
+      ;;
+    *)
+      as_fn_error $? "no argument expected for --enable-pg-spd option" "$LINENO" 5
+      ;;
+  esac
+
+else
+  enable_pg_spd=no
+
+fi
 
 
 

@@ -20,6 +20,9 @@
 #include "storage/aio_internal.h"
 #include "storage/bufmgr.h"
 #include "storage/md.h"
+#ifdef USE_PG_SPD
+#include "storage/smgr.h"
+#endif
 
 
 /* just to have something to put into aio_handle_cbs */
@@ -41,6 +44,9 @@ static const PgAioHandleCallbacksEntry aio_handle_cbs[] = {
 	CALLBACK_ENTRY(PGAIO_HCB_INVALID, aio_invalid_cb),
 
 	CALLBACK_ENTRY(PGAIO_HCB_MD_READV, aio_md_readv_cb),
+#ifdef USE_PG_SPD
+	CALLBACK_ENTRY(PGAIO_HCB_SMGR_READV, aio_smgr_readv_cb),
+#endif
 
 	CALLBACK_ENTRY(PGAIO_HCB_SHARED_BUFFER_READV, aio_shared_buffer_readv_cb),
 

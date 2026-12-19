@@ -178,9 +178,18 @@ retry:
 		switch ((PgAioOp) ioh_copy.op)
 		{
 			case PGAIO_OP_INVALID:
+#ifdef USE_PG_SPD
+			case PGAIO_OP_READV_SYNC:
+#endif
 				nulls[5] = true;
 				nulls[6] = true;
 				break;
+#ifdef USE_PG_SPD
+			case PGAIO_OP_SMGR_READV:
+				values[5] = Int64GetDatum((int64) ioh_copy.target_data.smgr.blockNum * BLCKSZ);
+				values[6] = Int64GetDatum((int64) ioh_copy.target_data.smgr.nblocks * BLCKSZ);
+				break;
+#endif
 			case PGAIO_OP_READV:
 				values[5] = Int64GetDatum(ioh_copy.op_data.read.offset);
 				values[6] =

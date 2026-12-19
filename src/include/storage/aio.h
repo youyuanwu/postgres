@@ -91,6 +91,12 @@ typedef enum PgAioOp
 
 	PGAIO_OP_READV,
 	PGAIO_OP_WRITEV,
+#ifdef USE_PG_SPD
+	/* Already executed in the issuing backend; never submitted to an IO method. */
+	PGAIO_OP_READV_SYNC,
+	/* Non-FD read executed by a registered storage manager. */
+	PGAIO_OP_SMGR_READV,
+#endif
 
 	/**
 	 * In the near term we'll need at least:
@@ -104,7 +110,11 @@ typedef enum PgAioOp
 	 **/
 } PgAioOp;
 
+#ifdef USE_PG_SPD
+#define PGAIO_OP_COUNT	(PGAIO_OP_SMGR_READV + 1)
+#else
 #define PGAIO_OP_COUNT	(PGAIO_OP_WRITEV + 1)
+#endif
 
 
 /*
@@ -146,6 +156,11 @@ typedef union
 		uint16		iov_length;
 		uint64		offset;
 	}			write;
+
+#ifdef USE_PG_SPD
+	int			sync_result;
+	int			smgr_which;
+#endif
 } PgAioOpData;
 
 
@@ -198,9 +213,16 @@ typedef enum PgAioHandleCallbackID
 	PGAIO_HCB_SHARED_BUFFER_READV,
 
 	PGAIO_HCB_LOCAL_BUFFER_READV,
+#ifdef USE_PG_SPD
+	PGAIO_HCB_SMGR_READV,
+#endif
 } PgAioHandleCallbackID;
 
+#ifdef USE_PG_SPD
+#define PGAIO_HCB_MAX	PGAIO_HCB_SMGR_READV
+#else
 #define PGAIO_HCB_MAX	PGAIO_HCB_LOCAL_BUFFER_READV
+#endif
 StaticAssertDecl(PGAIO_HCB_MAX < (1 << PGAIO_RESULT_ID_BITS),
 				 "PGAIO_HCB_MAX is too big for PGAIO_RESULT_ID_BITS");
 
@@ -300,6 +322,17 @@ extern void pgaio_io_start_readv(PgAioHandle *ioh,
 								 int fd, int iovcnt, uint64 offset);
 extern void pgaio_io_start_writev(PgAioHandle *ioh,
 								  int fd, int iovcnt, uint64 offset);
+
+#ifdef USE_PG_SPD
+/*
+ * Complete an already-executed synchronous read without a file descriptor.
+ * result is in the units expected by the registered callbacks, or negative errno.
+ * Before this call the handle remains handed out and buffer I/O remains owned
+ * by the caller's resource owner, including if reading raises ERROR.
+ * Only io_method=sync is supported.  The handle is reclaimed before returning.
+ */
+extern void pgaio_io_complete_readv_sync(PgAioHandle *ioh, int result);
+#endif
 
 /* functions in aio_target.c */
 extern void pgaio_io_set_target(PgAioHandle *ioh, PgAioTargetID targetid);
