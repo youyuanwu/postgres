@@ -28,6 +28,8 @@ for my $case (
 	['missing', qr/requires write and flush callbacks/],
 	['missing_read', qr/requires read and finish_recovery callbacks/],
 	['missing_finish', qr/requires read and finish_recovery callbacks/],
+	['bootstrap_wrong', qr/requires the matching clean primary checkpoint/],
+	['bootstrap_short', qr/invalid WAL bootstrap page from provider/],
 	['skip_read', qr/did not delegate read/],
 	['double_read', qr/unexpected native WAL read delegation/],
 	['duplicate', qr/a WAL storage provider is already registered/])

@@ -81,6 +81,15 @@ extern void RegisterWalStorageProvider(const WalStorageProvider *provider);
 extern const WalStorageProvider *GetWalStorageProvider(void);
 extern TimeLineID WalStorageCheckpointTimeLine(void);
 extern XLogRecPtr WalStorageBootstrapEnd(XLogRecPtr *checkpoint);
+
+/*
+ * Optional, startup-process-only source for a freshly verified shutdown
+ * checkpoint.  Supply exactly the requested bytes or fail; never delegate
+ * these reads to WalStorageNativeRead().  This does not enable external redo.
+ */
+typedef int (*WalStorageBootstrapReader) (XLogRecPtr page_lsn, int len, char *page);
+extern void WalStorageUseBootstrapReader(XLogRecPtr checkpoint, XLogRecPtr end,
+										 WalStorageBootstrapReader reader);
 extern void WalStorageNativeWrite(const WalStorageWrite *request);
 extern void WalStorageNativeFlush(TimeLineID tli, XLogRecPtr end_lsn);
 extern int	WalStorageNativeRead(const WalStorageRead *request);

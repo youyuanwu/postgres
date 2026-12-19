@@ -12,7 +12,10 @@
 #include "access/walstorage.h"
 #include "access/xlog.h"
 #include "access/xlog_internal.h"
+#include "catalog/pg_control.h"
+#include "common/controldata_utils.h"
 #include "fmgr.h"
+#include "miscadmin.h"
 #include "postmaster/walwriter.h"
 #include "replication/message.h"
 
@@ -30,12 +33,38 @@ static bool skip_read;
 static bool double_read;
 static bool initialized;
 
+static int
+test_short_bootstrap(XLogRecPtr page_lsn, int len, char *page)
+{
+	/* A short read must fail even when a valid native segment is available. */
+	((XLogPageHeader) page)->xlp_tli = 1;
+	return len - 1;
+}
+
 static void
 test_init_process(void)
 {
+	const char *mode = getenv("PG_TEST_WAL_STORAGE");
+
 	if (initialized)
 		elog(FATAL, "WAL storage process initialized twice");
 	initialized = true;
+	if (AmStartupProcess() && mode &&
+		(strcmp(mode, "bootstrap_short") == 0 ||
+		 strcmp(mode, "bootstrap_wrong") == 0))
+	{
+		bool		crc_ok;
+		ControlFileData *control = get_controlfile(DataDir, &crc_ok);
+		XLogRecPtr	checkpoint = control->checkPoint;
+
+		if (!crc_ok)
+			elog(FATAL, "invalid test control file");
+		pfree(control);
+		if (strcmp(mode, "bootstrap_wrong") == 0)
+			checkpoint += XLOG_BLCKSZ;
+		WalStorageUseBootstrapReader(checkpoint, checkpoint + XLOG_BLCKSZ,
+									 test_short_bootstrap);
+	}
 }
 
 static void
