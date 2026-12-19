@@ -24,6 +24,7 @@ restart_after_crash = on
 });
 for my $case (
 	['version', qr/incompatible WAL storage provider API version/],
+	['missing_init', qr/requires an init_process callback/],
 	['missing', qr/requires write and flush callbacks/],
 	['missing_read', qr/requires read and finish_recovery callbacks/],
 	['missing_finish', qr/requires read and finish_recovery callbacks/],

@@ -28,12 +28,23 @@ static bool skip_write;
 static bool skip_flush;
 static bool skip_read;
 static bool double_read;
+static bool initialized;
+
+static void
+test_init_process(void)
+{
+	if (initialized)
+		elog(FATAL, "WAL storage process initialized twice");
+	initialized = true;
+}
 
 static void
 test_write(const WalStorageWrite *request)
 {
 	XLogRecPtr	page_start;
 
+	if (!initialized)
+		elog(PANIC, "WAL write before process initialization");
 	if (skip_write)
 		return;
 
@@ -69,6 +80,8 @@ test_read(const WalStorageRead *request)
 {
 	int			nread;
 
+	if (!initialized)
+		elog(FATAL, "WAL read before process initialization");
 	if (skip_read)
 		return;
 	if (request->tli == 0 || request->page_lsn % XLOG_BLCKSZ != 0 ||
@@ -98,6 +111,7 @@ _PG_init(void)
 {
 	WalStorageProvider provider = {
 		.api_version = WAL_STORAGE_API_VERSION,
+		.init_process = test_init_process,
 		.write = test_write,
 		.flush = test_flush,
 		.read = test_read,
@@ -107,6 +121,8 @@ _PG_init(void)
 
 	if (mode && strcmp(mode, "version") == 0)
 		provider.api_version++;
+	if (mode && strcmp(mode, "missing_init") == 0)
+		provider.init_process = NULL;
 	if (mode && strcmp(mode, "missing") == 0)
 		provider.flush = NULL;
 	if (mode && strcmp(mode, "missing_read") == 0)

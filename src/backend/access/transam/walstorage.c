@@ -26,6 +26,9 @@ RegisterWalStorageProvider(const WalStorageProvider *callbacks)
 	if (callbacks == NULL || callbacks->api_version != WAL_STORAGE_API_VERSION)
 		ereport(ERROR,
 				(errmsg("incompatible WAL storage provider API version")));
+	if (callbacks->init_process == NULL)
+		ereport(ERROR,
+				(errmsg("WAL storage provider requires an init_process callback")));
 	if (callbacks->write == NULL || callbacks->flush == NULL)
 		ereport(ERROR,
 				(errmsg("WAL storage provider requires write and flush callbacks")));

@@ -14,7 +14,7 @@
 
 #include "access/xlogdefs.h"
 
-#define WAL_STORAGE_API_VERSION 2
+#define WAL_STORAGE_API_VERSION 3
 
 /*
  * One contiguous batch within a segment.  Native I/O writes whole pages,
@@ -60,6 +60,7 @@ typedef struct WalStorageRecovery
 } WalStorageRecovery;
 
 /*
+ * Init_process runs once in BaseInit, before WAL use, not in the postmaster.
  * Write and flush run in a critical section under WALWriteLock.  A flush
  * can cover writes by another process.  Read and finish_recovery run only
  * during primary startup, outside archive/standby recovery.  All I/O must
@@ -69,6 +70,7 @@ typedef struct WalStorageRecovery
 typedef struct WalStorageProvider
 {
 	uint32		api_version;
+	void		(*init_process) (void);
 	void		(*write) (const WalStorageWrite *request);
 	void		(*flush) (TimeLineID tli, XLogRecPtr end_lsn);
 	void		(*read) (const WalStorageRead *request);
@@ -77,6 +79,7 @@ typedef struct WalStorageProvider
 
 extern void RegisterWalStorageProvider(const WalStorageProvider *provider);
 extern const WalStorageProvider *GetWalStorageProvider(void);
+extern TimeLineID WalStorageCheckpointTimeLine(void);
 extern void WalStorageNativeWrite(const WalStorageWrite *request);
 extern void WalStorageNativeFlush(TimeLineID tli, XLogRecPtr end_lsn);
 extern int	WalStorageNativeRead(const WalStorageRead *request);

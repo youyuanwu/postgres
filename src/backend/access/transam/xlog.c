@@ -4734,6 +4734,16 @@ GetSystemIdentifier(void)
 	return ControlFile->system_identifier;
 }
 
+#ifdef USE_WAL_STORAGE_MANAGER
+/* Only for provider shmem initialization, before there are concurrent users. */
+TimeLineID
+WalStorageCheckpointTimeLine(void)
+{
+	Assert(!IsUnderPostmaster && ControlFile != NULL);
+	return ControlFile->checkPointCopy.ThisTimeLineID;
+}
+#endif
+
 /*
  * Returns the random nonce from control file.
  */

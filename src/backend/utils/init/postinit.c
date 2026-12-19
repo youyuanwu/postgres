@@ -660,6 +660,11 @@ BaseInit(void)
 	 */
 	InitTemporaryFileAccess();
 
+#ifdef USE_WAL_STORAGE_MANAGER
+	if (GetWalStorageProvider())
+		GetWalStorageProvider()->init_process();
+#endif
+
 	/*
 	 * Initialize local buffers for WAL record construction, in case we ever
 	 * try to insert XLOG.
