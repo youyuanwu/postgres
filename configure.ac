@@ -241,6 +241,10 @@ PGAC_ARG_BOOL(enable, injection-points, no, [enable injection points (for testin
               [AC_DEFINE([USE_INJECTION_POINTS], 1, [Define to 1 to build with injection points. (--enable-injection-points)])])
 AC_SUBST(enable_injection_points)
 
+PGAC_ARG_BOOL(enable, wal-storage-manager, no, [enable experimental WAL storage providers],
+              [AC_DEFINE([USE_WAL_STORAGE_MANAGER], 1, [Define to 1 to enable experimental WAL storage providers.])])
+AC_SUBST(enable_wal_storage_manager)
+
 #
 # Block size
 #

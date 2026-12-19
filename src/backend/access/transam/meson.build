@@ -33,3 +33,7 @@ xlogreader_sources = files(
 )
 
 backend_sources += xlogreader_sources
+
+if get_option('wal_storage_manager')
+  backend_sources += files('walstorage.c')
+endif

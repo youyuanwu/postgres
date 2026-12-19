@@ -55,6 +55,7 @@
 #include "access/timeline.h"
 #include "access/transam.h"
 #include "access/twophase.h"
+#include "access/walstorage.h"
 #include "access/xact.h"
 #include "access/xlog_internal.h"
 #include "access/xlogarchive.h"
@@ -2312,6 +2313,119 @@ XLogCheckpointNeeded(XLogSegNo new_segno)
 	return false;
 }
 
+/* Write a contiguous batch of WAL pages to the current native segment. */
+static void
+XLogWritePages(TimeLineID tli, uint32 startoffset, const char *from, Size nleft)
+{
+	do
+	{
+		ssize_t		written;
+		instr_time	start;
+
+		errno = 0;
+		start = pgstat_prepare_io_time(track_wal_io_timing);
+		pgstat_report_wait_start(WAIT_EVENT_WAL_WRITE);
+		written = pg_pwrite(openLogFile, from, nleft, startoffset);
+		pgstat_report_wait_end();
+
+		if (written <= 0)
+		{
+			char		xlogfname[MAXFNAMELEN];
+			int			save_errno;
+
+			if (errno == EINTR)
+				continue;
+
+			save_errno = errno;
+			XLogFileName(xlogfname, tli, openLogSegNo, wal_segment_size);
+			errno = save_errno;
+			ereport(PANIC,
+					(errcode_for_file_access(),
+					 errmsg("could not write to log file \"%s\" at offset %u, length %zu: %m",
+							xlogfname, startoffset, nleft)));
+		}
+
+		pgstat_count_io_op_time(IOOBJECT_WAL, IOCONTEXT_NORMAL,
+								IOOP_WRITE, start, 1, written);
+		nleft -= written;
+		from += written;
+		startoffset += written;
+	} while (nleft > 0);
+}
+
+/* A flush-only request may have no open file, or the wrong one. */
+static void
+XLogFlushPages(TimeLineID tli, XLogRecPtr end_lsn)
+{
+	if (wal_sync_method == WAL_SYNC_METHOD_OPEN ||
+		wal_sync_method == WAL_SYNC_METHOD_OPEN_DSYNC)
+		return;
+
+	if (openLogFile >= 0 &&
+		!XLByteInPrevSeg(end_lsn, openLogSegNo, wal_segment_size))
+		XLogFileClose();
+	if (openLogFile < 0)
+	{
+		XLByteToPrevSeg(end_lsn, openLogSegNo, wal_segment_size);
+		openLogTLI = tli;
+		openLogFile = XLogFileOpen(openLogSegNo, tli);
+		ReserveExternalFD();
+	}
+
+	issue_xlog_fsync(openLogFile, openLogSegNo, tli);
+}
+
+#ifdef USE_WAL_STORAGE_MANAGER
+/*
+ * Version 1 still recovers from local files.  A provider that forgets to
+ * delegate must not cause us to publish progress for unwritten WAL.
+ * XLogWrite is non-reentrant and any failure here is a PANIC.
+ */
+static const WalStorageWrite *pendingWrite;
+static XLogRecPtr pendingFlush;
+static TimeLineID pendingFlushTLI;
+
+void
+WalStorageNativeWrite(const WalStorageWrite *request)
+{
+	if (pendingWrite == NULL || request != pendingWrite)
+		elog(PANIC, "unexpected native WAL write delegation");
+	Assert(openLogFile >= 0 && request->segno == openLogSegNo);
+	XLogWritePages(request->tli, request->offset, request->pages,
+				   request->nbytes);
+	pendingWrite = NULL;
+}
+
+void
+WalStorageNativeFlush(TimeLineID tli, XLogRecPtr end_lsn)
+{
+	if (XLogRecPtrIsInvalid(pendingFlush) || end_lsn != pendingFlush ||
+		tli != pendingFlushTLI)
+		elog(PANIC, "unexpected native WAL flush delegation");
+	XLogFlushPages(tli, end_lsn);
+	pendingFlush = InvalidXLogRecPtr;
+}
+#endif
+
+static inline void
+XLogFlushBatch(TimeLineID tli, XLogRecPtr end_lsn)
+{
+#ifdef USE_WAL_STORAGE_MANAGER
+	const WalStorageProvider *provider = GetWalStorageProvider();
+
+	if (provider)
+	{
+		pendingFlush = end_lsn;
+		pendingFlushTLI = tli;
+		provider->flush(tli, end_lsn);
+		if (XLogRecPtrIsValid(pendingFlush))
+			elog(PANIC, "WAL storage provider did not delegate flush");
+		return;
+	}
+#endif
+	XLogFlushPages(tli, end_lsn);
+}
+
 /*
  * Write and/or fsync the log at least as far as WriteRqst indicates.
  *
@@ -2335,6 +2449,10 @@ XLogWrite(XLogwrtRqst WriteRqst, TimeLineID tli, bool flexible)
 	int			npages;
 	int			startidx;
 	uint32		startoffset;
+#ifdef USE_WAL_STORAGE_MANAGER
+	const WalStorageProvider *provider = GetWalStorageProvider();
+	XLogRecPtr	batchStart;
+#endif
 
 	/* We should always be inside a critical section here */
 	Assert(CritSectionCount > 0);
@@ -2344,6 +2462,9 @@ XLogWrite(XLogwrtRqst WriteRqst, TimeLineID tli, bool flexible)
 	 */
 	RefreshXLogWriteResult(LogwrtResult);
 	oldFlush = LogwrtResult.Flush;
+#ifdef USE_WAL_STORAGE_MANAGER
+	batchStart = LogwrtResult.Write;
+#endif
 
 	/*
 	 * Since successive pages in the xlog cache are consecutively allocated,
@@ -2439,51 +2560,33 @@ XLogWrite(XLogwrtRqst WriteRqst, TimeLineID tli, bool flexible)
 		{
 			char	   *from;
 			Size		nbytes;
-			Size		nleft;
-			ssize_t		written;
-			instr_time	start;
 
 			/* OK to write the page(s) */
 			from = XLogCtl->pages + startidx * (Size) XLOG_BLCKSZ;
 			nbytes = npages * (Size) XLOG_BLCKSZ;
-			nleft = nbytes;
-			do
+#ifdef USE_WAL_STORAGE_MANAGER
+			if (provider)
 			{
-				errno = 0;
-
-				/*
-				 * Measure I/O timing to write WAL data, for pg_stat_io.
-				 */
-				start = pgstat_prepare_io_time(track_wal_io_timing);
-
-				pgstat_report_wait_start(WAIT_EVENT_WAL_WRITE);
-				written = pg_pwrite(openLogFile, from, nleft, startoffset);
-				pgstat_report_wait_end();
-
-				if (written <= 0)
+				const WalStorageWrite request =
 				{
-					char		xlogfname[MAXFNAMELEN];
-					int			save_errno;
+					.tli = tli,
+					.segno = openLogSegNo,
+					.offset = startoffset,
+					.pages = from,
+					.nbytes = nbytes,
+					.start_lsn = batchStart,
+					.end_lsn = Min(LogwrtResult.Write, WriteRqst.Write)
+				};
 
-					if (errno == EINTR)
-						continue;
-
-					save_errno = errno;
-					XLogFileName(xlogfname, tli, openLogSegNo,
-								 wal_segment_size);
-					errno = save_errno;
-					ereport(PANIC,
-							(errcode_for_file_access(),
-							 errmsg("could not write to log file \"%s\" at offset %u, length %zu: %m",
-									xlogfname, startoffset, nleft)));
-				}
-
-				pgstat_count_io_op_time(IOOBJECT_WAL, IOCONTEXT_NORMAL,
-										IOOP_WRITE, start, 1, written);
-				nleft -= written;
-				from += written;
-				startoffset += written;
-			} while (nleft > 0);
+				pendingWrite = &request;
+				provider->write(&request);
+				if (pendingWrite != NULL)
+					elog(PANIC, "WAL storage provider did not delegate write");
+				batchStart = request.end_lsn;
+			}
+			else
+#endif
+				XLogWritePages(tli, startoffset, from, nbytes);
 
 			npages = 0;
 
@@ -2502,7 +2605,7 @@ XLogWrite(XLogwrtRqst WriteRqst, TimeLineID tli, bool flexible)
 			 */
 			if (finishing_seg)
 			{
-				issue_xlog_fsync(openLogFile, openLogSegNo, tli);
+				XLogFlushBatch(tli, LogwrtResult.Write);
 
 				/* signal that we need to wakeup walsenders later */
 				WalSndWakeupRequest();
@@ -2552,29 +2655,7 @@ XLogWrite(XLogwrtRqst WriteRqst, TimeLineID tli, bool flexible)
 	if (LogwrtResult.Flush < WriteRqst.Flush &&
 		LogwrtResult.Flush < LogwrtResult.Write)
 	{
-		/*
-		 * Could get here without iterating above loop, in which case we might
-		 * have no open file or the wrong one.  However, we do not need to
-		 * fsync more than one file.
-		 */
-		if (wal_sync_method != WAL_SYNC_METHOD_OPEN &&
-			wal_sync_method != WAL_SYNC_METHOD_OPEN_DSYNC)
-		{
-			if (openLogFile >= 0 &&
-				!XLByteInPrevSeg(LogwrtResult.Write, openLogSegNo,
-								 wal_segment_size))
-				XLogFileClose();
-			if (openLogFile < 0)
-			{
-				XLByteToPrevSeg(LogwrtResult.Write, openLogSegNo,
-								wal_segment_size);
-				openLogTLI = tli;
-				openLogFile = XLogFileOpen(openLogSegNo, tli);
-				ReserveExternalFD();
-			}
-
-			issue_xlog_fsync(openLogFile, openLogSegNo, tli);
-		}
+		XLogFlushBatch(tli, LogwrtResult.Write);
 
 		/* signal that we need to wakeup walsenders later */
 		WalSndWakeupRequest();
