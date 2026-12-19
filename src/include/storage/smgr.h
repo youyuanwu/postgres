@@ -76,6 +76,73 @@ typedef SMgrRelationData *SMgrRelation;
 
 extern PGDLLIMPORT const PgAioTargetInfo aio_smgr_target_info;
 
+/* Keep a single callback layout, private to smgr.c in a standard build. */
+#if defined(USE_PG_SPD) || defined(SMGR_IMPLEMENTATION)
+/*
+ * Storage-manager callbacks.  unlink must report deletion failures as WARNING,
+ * since it can run after commit/abort.  See md.c for bootstrap and recovery
+ * conventions.
+ */
+typedef struct f_smgr
+{
+#ifdef USE_PG_SPD
+	const char *smgr_name;
+#endif
+	void		(*smgr_init) (void);	/* may be NULL */
+	void		(*smgr_shutdown) (void);	/* may be NULL */
+	void		(*smgr_open) (SMgrRelation reln);
+	void		(*smgr_close) (SMgrRelation reln, ForkNumber forknum);
+	void		(*smgr_create) (SMgrRelation reln, ForkNumber forknum, bool isRedo);
+	bool		(*smgr_exists) (SMgrRelation reln, ForkNumber forknum);
+	void		(*smgr_unlink) (RelFileLocatorBackend rlocator, ForkNumber forknum,
+								bool isRedo);
+	void		(*smgr_extend) (SMgrRelation reln, ForkNumber forknum,
+								BlockNumber blocknum, const void *buffer, bool skipFsync);
+	void		(*smgr_zeroextend) (SMgrRelation reln, ForkNumber forknum,
+									BlockNumber blocknum, int nblocks, bool skipFsync);
+	bool		(*smgr_prefetch) (SMgrRelation reln, ForkNumber forknum,
+								  BlockNumber blocknum, int nblocks);
+	uint32		(*smgr_maxcombine) (SMgrRelation reln, ForkNumber forknum,
+									BlockNumber blocknum);
+	void		(*smgr_readv) (SMgrRelation reln, ForkNumber forknum,
+							   BlockNumber blocknum, void **buffers, BlockNumber nblocks);
+	void		(*smgr_startreadv) (PgAioHandle *ioh, SMgrRelation reln,
+									ForkNumber forknum, BlockNumber blocknum,
+									void **buffers, BlockNumber nblocks);
+	void		(*smgr_writev) (SMgrRelation reln, ForkNumber forknum,
+								BlockNumber blocknum, const void **buffers,
+								BlockNumber nblocks, bool skipFsync);
+	void		(*smgr_writeback) (SMgrRelation reln, ForkNumber forknum,
+								   BlockNumber blocknum, BlockNumber nblocks);
+	BlockNumber (*smgr_nblocks) (SMgrRelation reln, ForkNumber forknum);
+	void		(*smgr_truncate) (SMgrRelation reln, ForkNumber forknum,
+								  BlockNumber old_blocks, BlockNumber nblocks);
+	void		(*smgr_immedsync) (SMgrRelation reln, ForkNumber forknum);
+	void		(*smgr_registersync) (SMgrRelation reln, ForkNumber forknum);
+	int			(*smgr_fd) (SMgrRelation reln, ForkNumber forknum,
+							BlockNumber blocknum, uint32 *off);
+#ifdef USE_PG_SPD
+	/* Ownership must be deterministic and must not consult catalogs. */
+	bool		(*smgr_owns) (RelFileLocatorBackend rlocator);
+	/* Optional, all or nothing; must not throw on synchronous fallback. */
+	bool		(*smgr_worker_readv) (RelFileLocator locator, ForkNumber forknum,
+									 BlockNumber blocknum, void **buffers, BlockNumber nblocks);
+#endif
+} f_smgr;
+#endif
+
+#ifdef USE_PG_SPD
+#define PG_SPD_SMGR_API_VERSION 4
+#define SMGR_MD 0
+
+extern int	smgrregister(const f_smgr *smgr);
+extern const f_smgr *smgrget(int which);
+extern PGDLLIMPORT const PgAioHandleCallbacks aio_smgr_readv_cb;
+extern void pgaio_io_start_smgr_readv(PgAioHandle *ioh, SMgrRelation reln,
+									  ForkNumber forknum, BlockNumber blocknum,
+									  void **buffers, BlockNumber nblocks);
+#endif
+
 extern void smgrinit(void);
 extern SMgrRelation smgropen(RelFileLocator rlocator, ProcNumber backend);
 extern bool smgrexists(SMgrRelation reln, ForkNumber forknum);

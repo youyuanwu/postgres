@@ -824,6 +824,14 @@ pgaio_uring_sq_from_io(PgAioHandle *ioh, struct io_uring_sqe *sqe)
 
 			break;
 
+#ifdef USE_PG_SPD
+		case PGAIO_OP_READV_SYNC:
+			elog(ERROR, "synchronous read result must not be submitted");
+			break;
+		case PGAIO_OP_SMGR_READV:
+			elog(ERROR, "non-FD storage manager reads require worker mode");
+			break;
+#endif
 		case PGAIO_OP_INVALID:
 			elog(ERROR, "trying to prepare invalid IO operation for execution");
 	}
