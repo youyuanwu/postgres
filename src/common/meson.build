@@ -38,6 +38,7 @@ common_sources = files(
   'unicode_norm.c',
   'username.c',
   'wait_error.c',
+  'walguard.c',
   'wchar.c',
 )
 

@@ -30,6 +30,7 @@
 #include "catalog/pg_proc.h"
 #include "catalog/pg_type.h"
 #include "common/link-canary.h"
+#include "common/walguard.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
 #include "port/pg_getopt_ctx.h"
@@ -359,6 +360,7 @@ BootstrapModeMain(int argc, char *argv[], bool check_only)
 	ChangeToDataDir();
 
 	CreateDataDirLockFile(false);
+	CheckWalStorageAdmission(NULL);
 
 	SetProcessingMode(BootstrapProcessing);
 	IgnoreSystemIndexes = true;

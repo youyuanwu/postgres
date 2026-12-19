@@ -54,6 +54,7 @@
 #include "common/logging.h"
 #include "common/restricted_token.h"
 #include "common/string.h"
+#include "common/walguard.h"
 #include "fe_utils/option_utils.h"
 #include "fe_utils/version.h"
 #include "getopt_long.h"
@@ -413,6 +414,7 @@ main(int argc, char *argv[])
 
 	/* Check that data directory matches our server version */
 	CheckDataVersion();
+	check_native_wal_storage(".");
 
 	/*
 	 * Check for a postmaster lock file --- if there is one, refuse to

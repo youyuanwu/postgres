@@ -26,6 +26,7 @@ OBJS = \
 	twophase.o \
 	twophase_rmgr.o \
 	varsup.o \
+	waladmission.o \
 	xact.o \
 	xlog.o \
 	xlogarchive.o \

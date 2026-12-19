@@ -246,6 +246,8 @@
 
 #wal_level = replica                    # minimal, replica, or logical
                                         # (change requires restart)
+#wal_storage_provider = native          # pg_wspd reserved; external startup disabled
+                                        # (change requires restart)
 #fsync = on                             # flush data to disk for crash safety
                                         # (turning this off can cause
                                         # unrecoverable data corruption)

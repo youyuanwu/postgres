@@ -22,6 +22,15 @@ wal_writer_flush_after = '1MB'
 fsync = on
 restart_after_crash = on
 });
+$node->append_conf('postgresql.conf', q{
+max_replication_slots = 0
+wal_storage_provider = pg_wspd
+});
+my $admission_offset = -s $node->logfile;
+ok(!$node->start(fail_ok => 1), 'v3 is not an external provider');
+ok($node->log_contains(qr/native WAL storage provider cannot supply external WAL/,
+	$admission_offset), 'reject native delegation before recovery');
+$node->append_conf('postgresql.conf', 'wal_storage_provider = native');
 for my $case (
 	['version', qr/incompatible WAL storage provider API version/],
 	['missing_init', qr/requires an init_process callback/],

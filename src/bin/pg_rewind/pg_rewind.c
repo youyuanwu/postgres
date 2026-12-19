@@ -22,6 +22,7 @@
 #include "common/file_perm.h"
 #include "common/restricted_token.h"
 #include "common/string.h"
+#include "common/walguard.h"
 #include "fe_utils/option_utils.h"
 #include "fe_utils/recovery_gen.h"
 #include "fe_utils/string_utils.h"
@@ -295,6 +296,10 @@ main(int argc, char **argv)
 				 datadir_target);
 
 	umask(pg_mode_mask);
+
+	check_native_wal_storage(datadir_target);
+	if (datadir_source)
+		check_native_wal_storage(datadir_source);
 
 	getRestoreCommand(argv[0]);
 

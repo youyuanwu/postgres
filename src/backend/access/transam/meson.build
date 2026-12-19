@@ -14,6 +14,7 @@ backend_sources += files(
   'twophase.c',
   'twophase_rmgr.c',
   'varsup.c',
+  'waladmission.c',
   'xact.c',
   'xlog.c',
   'xlogarchive.c',
