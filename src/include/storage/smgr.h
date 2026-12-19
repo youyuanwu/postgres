@@ -19,7 +19,7 @@
 #include "storage/block.h"
 #include "storage/relfilelocator.h"
 
-#define PG_SPD_SMGR_API_VERSION 3
+#define PG_SPD_SMGR_API_VERSION 4
 #define SMGR_MD 0
 
 /*
@@ -75,7 +75,7 @@ typedef struct SMgrRelationData
 typedef SMgrRelationData *SMgrRelation;
 
 /*
- * Storage-manager callbacks.  All callbacks except init and shutdown are
+ * Storage-manager callbacks.  All callbacks except init, shutdown and worker_readv are
  * required.  unlink must report deletion failures as WARNING, since it can
  * run after commit/abort.  See md.c for bootstrap and recovery conventions.
  *
@@ -120,6 +120,9 @@ typedef struct f_smgr
 	int			(*smgr_fd) (SMgrRelation reln, ForkNumber forknum,
 							BlockNumber blocknum, uint32 *off);
 	bool		(*smgr_owns) (RelFileLocatorBackend rlocator);
+	/* All or nothing; must not throw, including on synchronous fallback. */
+	bool		(*smgr_worker_readv) (RelFileLocator locator, ForkNumber forknum,
+									 BlockNumber blocknum, void **buffers, BlockNumber nblocks);
 } f_smgr;
 
 extern int	smgrregister(const f_smgr *smgr);
@@ -129,6 +132,10 @@ extern const f_smgr *smgrget(int which);
 	RelFileLocatorBackendIsTemp((smgr)->smgr_rlocator)
 
 extern PGDLLIMPORT const PgAioTargetInfo aio_smgr_target_info;
+extern PGDLLIMPORT const PgAioHandleCallbacks aio_smgr_readv_cb;
+extern void pgaio_io_start_smgr_readv(PgAioHandle *ioh, SMgrRelation reln,
+									  ForkNumber forknum, BlockNumber blocknum,
+									  void **buffers, BlockNumber nblocks);
 
 extern void smgrinit(void);
 extern SMgrRelation smgropen(RelFileLocator rlocator, ProcNumber backend);

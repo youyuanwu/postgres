@@ -1097,11 +1097,15 @@ smgr_aio_reopen(PgAioHandle *ioh)
 	else
 		procno = INVALID_PROC_NUMBER;
 
+	if (pgaio_io_get_op(ioh) == PGAIO_OP_SMGR_READV)
+		return;					/* no file descriptor to reopen */
+
 	reln = smgropen(sd->smgr.rlocator, procno);
 	switch (pgaio_io_get_op(ioh))
 	{
 		case PGAIO_OP_INVALID:
 		case PGAIO_OP_READV_SYNC:
+		case PGAIO_OP_SMGR_READV:
 			pg_unreachable();
 			break;
 		case PGAIO_OP_READV:
@@ -1114,6 +1118,34 @@ smgr_aio_reopen(PgAioHandle *ioh)
 			break;
 	}
 }
+
+static PgAioResult
+smgr_readv_complete(PgAioHandle *ioh, PgAioResult result, uint8 cb_data)
+{
+	if (result.result != pgaio_io_get_target_data(ioh)->smgr.nblocks)
+	{
+		result.status = PGAIO_RS_ERROR;
+		result.id = PGAIO_HCB_SMGR_READV;
+		result.result = 0;
+		pgaio_result_report(result, pgaio_io_get_target_data(ioh), LOG_SERVER_ONLY);
+	}
+	return result;
+}
+
+static void
+smgr_readv_report(PgAioResult result, const PgAioTargetData *td, int elevel)
+{
+	ereport(elevel,
+			errcode(ERRCODE_IO_ERROR),
+			errmsg("external storage read failed for relation %u/%u/%u fork %d at block %u",
+				   td->smgr.rlocator.spcOid, td->smgr.rlocator.dbOid,
+				   td->smgr.rlocator.relNumber, td->smgr.forkNum, td->smgr.blockNum));
+}
+
+const PgAioHandleCallbacks aio_smgr_readv_cb = {
+	.complete_shared = smgr_readv_complete,
+	.report = smgr_readv_report,
+};
 
 /*
  * Callback for the smgr AIO target, describing the target of the IO.

@@ -760,6 +760,8 @@ IoWorkerMain(const void *startup_data, size_t startup_data_len)
 		}
 		else
 		{
+			bool		external = pgaio_ctl->io_handles[io_index].op == PGAIO_OP_SMGR_READV;
+
 			/* Got one.  Clear idle flag. */
 			pgaio_workerset_remove(&io_worker_control->idle_workerset,
 								   MyIoWorkerId);
@@ -777,13 +779,13 @@ IoWorkerMain(const void *startup_data, size_t startup_data_len)
 			 * If we chose not to wake a worker when we ideally should have,
 			 * then the ratio will soon change to correct that.
 			 */
-			if (hist_wakeups <= hist_ios)
+			/* An external round trip can block this whole batch. */
+			if (external || hist_wakeups <= hist_ios)
 			{
 				queue_depth = pgaio_worker_submission_queue_depth();
 				if (queue_depth > 0)
 				{
-					/* Choose a worker higher than me to wake. */
-					worker = pgaio_worker_choose_idle(MyIoWorkerId);
+					worker = pgaio_worker_choose_idle(external ? -1 : MyIoWorkerId);
 					if (worker == -1)
 						maybe_grow = true;
 				}
@@ -887,8 +889,7 @@ IoWorkerMain(const void *startup_data, size_t startup_data_len)
 			 */
 			INJECTION_POINT("aio-worker-after-reopen", ioh);
 
-			error_errno = 0;
-			error_ioh = NULL;
+			error_errno = EIO;
 
 			/*
 			 * As part of IO completion the buffer will be marked as NOACCESS,
@@ -922,12 +923,13 @@ IoWorkerMain(const void *startup_data, size_t startup_data_len)
 #endif
 
 			/*
-			 * We don't expect this to ever fail with ERROR or FATAL, no need
-			 * to keep error_ioh set to the IO.
-			 * pgaio_io_perform_synchronously() contains a critical section to
-			 * ensure we don't accidentally fail.
+			 * Keep the handle for error recovery until completion: a non-FD
+			 * executor can prepare process-local resources before entering
+			 * the completion critical section.
 			 */
 			pgaio_io_perform_synchronously(ioh);
+			error_ioh = NULL;
+			error_errno = 0;
 
 			RESUME_INTERRUPTS();
 			errcallback.arg = NULL;
