@@ -64,6 +64,12 @@ else
 ALWAYS_SUBDIRS += injection_points gin hash nbtree typcache
 endif
 
+ifeq ($(enable_wal_storage_manager),yes)
+SUBDIRS += test_wal_storage
+else
+ALWAYS_SUBDIRS += test_wal_storage
+endif
+
 ifeq ($(with_ssl),openssl)
 SUBDIRS += ssl_passphrase_callback
 else
