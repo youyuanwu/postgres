@@ -182,6 +182,10 @@ retry:
 				nulls[5] = true;
 				nulls[6] = true;
 				break;
+			case PGAIO_OP_SMGR_READV:
+				values[5] = Int64GetDatum((int64) ioh_copy.target_data.smgr.blockNum * BLCKSZ);
+				values[6] = Int64GetDatum((int64) ioh_copy.target_data.smgr.nblocks * BLCKSZ);
+				break;
 			case PGAIO_OP_READV:
 				values[5] = Int64GetDatum(ioh_copy.op_data.read.offset);
 				values[6] =

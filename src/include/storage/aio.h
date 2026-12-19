@@ -93,6 +93,8 @@ typedef enum PgAioOp
 	PGAIO_OP_WRITEV,
 	/* Already executed in the issuing backend; never submitted to an IO method. */
 	PGAIO_OP_READV_SYNC,
+	/* Non-FD read executed by a registered storage manager. */
+	PGAIO_OP_SMGR_READV,
 
 	/**
 	 * In the near term we'll need at least:
@@ -106,7 +108,7 @@ typedef enum PgAioOp
 	 **/
 } PgAioOp;
 
-#define PGAIO_OP_COUNT	(PGAIO_OP_READV_SYNC + 1)
+#define PGAIO_OP_COUNT	(PGAIO_OP_SMGR_READV + 1)
 
 
 /*
@@ -148,6 +150,8 @@ typedef union
 		uint16		iov_length;
 		uint64		offset;
 	}			write;
+
+	int			smgr_which;
 } PgAioOpData;
 
 
@@ -200,9 +204,10 @@ typedef enum PgAioHandleCallbackID
 	PGAIO_HCB_SHARED_BUFFER_READV,
 
 	PGAIO_HCB_LOCAL_BUFFER_READV,
+	PGAIO_HCB_SMGR_READV,
 } PgAioHandleCallbackID;
 
-#define PGAIO_HCB_MAX	PGAIO_HCB_LOCAL_BUFFER_READV
+#define PGAIO_HCB_MAX	PGAIO_HCB_SMGR_READV
 StaticAssertDecl(PGAIO_HCB_MAX < (1 << PGAIO_RESULT_ID_BITS),
 				 "PGAIO_HCB_MAX is too big for PGAIO_RESULT_ID_BITS");
 
