@@ -80,6 +80,7 @@ typedef struct WalStorageProvider
 extern void RegisterWalStorageProvider(const WalStorageProvider *provider);
 extern const WalStorageProvider *GetWalStorageProvider(void);
 extern TimeLineID WalStorageCheckpointTimeLine(void);
+extern XLogRecPtr WalStorageBootstrapEnd(XLogRecPtr *checkpoint);
 extern void WalStorageNativeWrite(const WalStorageWrite *request);
 extern void WalStorageNativeFlush(TimeLineID tli, XLogRecPtr end_lsn);
 extern int	WalStorageNativeRead(const WalStorageRead *request);
