@@ -6350,6 +6350,26 @@ StartupXLOG(void)
 	if (performedWalRecovery)
 		promoted = PerformRecoveryXLogAction();
 
+#ifdef USE_WAL_STORAGE_MANAGER
+	/*
+	 * Both a clean start and an end-of-recovery checkpoint can leave
+	 * pg_control marked shut down.  Startup can still flush WAL, notably
+	 * when switching from initdb's wal_level to minimal.  An external store
+	 * cannot discard a durable suffix after a clean checkpoint.  Make a
+	 * crash here require replay before allowing any such suffix to appear.
+	 */
+	if (WalStorageExternalActive())
+	{
+		LWLockAcquire(ControlFileLock, LW_EXCLUSIVE);
+		if (ControlFile->state == DB_SHUTDOWNED)
+		{
+			ControlFile->state = DB_IN_CRASH_RECOVERY;
+			UpdateControlFile();
+		}
+		LWLockRelease(ControlFileLock);
+	}
+#endif
+
 	/*
 	 * If any of the critical GUCs have changed, log them before we allow
 	 * backends to write WAL.
