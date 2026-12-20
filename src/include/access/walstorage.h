@@ -113,7 +113,7 @@ extern void WalStorageExternalFinish(const WalStorageRecovery *result,
 									 XLogRecPtr last, XLogRecPtr rejected);
 
 /* A separate preload registration keeps recovery-only providers read-only. */
-#define WAL_STORAGE_WRITER_API_VERSION 1
+#define WAL_STORAGE_WRITER_API_VERSION 2
 
 typedef struct WalStorageWriter
 {
@@ -122,12 +122,17 @@ typedef struct WalStorageWriter
 	/* Only the first stable bytes of pages may be read. Return that count. */
 	Size		(*write) (const WalStorageWrite *request, Size stable);
 	XLogRecPtr	(*flush) (TimeLineID tli, XLogRecPtr through);
+	/* Checkpointer only. Return the retained lower bound, zero on failure. */
+	XLogSegNo	(*oldest) (TimeLineID tli);
+	XLogSegNo	(*remove) (TimeLineID tli, XLogSegNo segno);
 } WalStorageWriter;
 
 extern void RegisterWalStorageWriter(const WalStorageWriter *callbacks);
 extern void WalStorageInitProcess(void);
 extern void WalStorageExternalWrite(const WalStorageWrite *request);
 extern void WalStorageExternalFlush(TimeLineID tli, XLogRecPtr through);
+extern void WalStorageExternalRemove(TimeLineID tli, XLogSegNo last,
+									 void (*removed) (char *filename));
 
 typedef void (*WalStorageWritePages) (TimeLineID, uint32, const char *, Size);
 typedef void (*WalStorageFlushPages) (TimeLineID, XLogRecPtr);

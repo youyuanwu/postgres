@@ -63,7 +63,8 @@ RegisterWalStorageWriter(const WalStorageWriter *callbacks)
 		!WalStorageExternalActive() || writer.init_process)
 		elog(FATAL, "invalid external WAL writer registration");
 	if (!callbacks || callbacks->api_version != WAL_STORAGE_WRITER_API_VERSION ||
-		!callbacks->init_process || !callbacks->write || !callbacks->flush)
+		!callbacks->init_process || !callbacks->write || !callbacks->flush ||
+		!callbacks->oldest || !callbacks->remove)
 		elog(FATAL, "incompatible external WAL writer");
 	writer = *callbacks;
 }
@@ -127,6 +128,36 @@ WalStorageExternalFlush(TimeLineID tli, XLogRecPtr through)
 	pgstat_report_wait_end();
 	pgstat_count_io_op_time(IOOBJECT_WAL, IOCONTEXT_NORMAL, IOOP_FSYNC,
 							start, 1, 0);
+}
+
+/* Only a completed checkpoint, never a restartpoint, supplies this cutoff. */
+void
+WalStorageExternalRemove(TimeLineID tli, XLogSegNo last,
+						 void (*removed) (char *filename))
+{
+	XLogSegNo	oldest;
+
+	if (!writerReady || !AmCheckpointerProcess() || tli != 1 ||
+		last >= UINT64_MAX / wal_segment_size)
+		elog(PANIC, "invalid external WAL removal request");
+	oldest = writer.oldest(tli);
+	if (!oldest || oldest >= UINT64_MAX / wal_segment_size)
+		elog(PANIC, "invalid external WAL retention bound");
+	while (oldest <= last)
+	{
+		XLogSegNo	next = writer.remove(tli, oldest);
+		char		filename[MAXFNAMELEN];
+
+		if (next == oldest)
+			break;				/* Busy: recompute at the next checkpoint. */
+		if (next != oldest + 1)
+			elog(PANIC, "external WAL removal failed for segment " UINT64_FORMAT,
+				 oldest);
+		XLogFileName(filename, tli, oldest, wal_segment_size);
+		removed(filename);
+		CheckpointStats.ckpt_segs_removed++;
+		oldest = next;
+	}
 }
 
 static SegmentExtent *

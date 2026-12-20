@@ -3982,7 +3982,10 @@ RemoveOldXlogFiles(XLogSegNo segno, XLogRecPtr lastredoptr, XLogRecPtr endptr,
 
 #ifdef USE_WAL_STORAGE_MANAGER
 	if (WalStorageExternalActive())
+	{
+		WalStorageExternalRemove(insertTLI, segno, UpdateLastRemovedPtr);
 		return;
+	}
 #endif
 	/* Initialize info about where to try to recycle to */
 	XLByteToSeg(endptr, endlogSegNo, wal_segment_size);
@@ -8062,7 +8065,11 @@ CreateRestartPoint(int flags)
 	if (!RecoveryInProgress())
 		replayTLI = XLogCtl->InsertTimeLineID;
 
-	RemoveOldXlogFiles(_logSegNo, RedoRecPtr, endptr, replayTLI);
+#ifdef USE_WAL_STORAGE_MANAGER
+	/* Never queue a restartpoint cutoff against a pinned recovery image. */
+	if (!WalStorageExternalActive())
+#endif
+		RemoveOldXlogFiles(_logSegNo, RedoRecPtr, endptr, replayTLI);
 
 	/*
 	 * Make more log segments if needed.  (Do this after recycling old log
