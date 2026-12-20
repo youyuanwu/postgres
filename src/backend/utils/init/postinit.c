@@ -661,8 +661,7 @@ BaseInit(void)
 	InitTemporaryFileAccess();
 
 #ifdef USE_WAL_STORAGE_MANAGER
-	if (GetWalStorageProvider())
-		GetWalStorageProvider()->init_process();
+	WalStorageInitProcess();
 #endif
 
 	/*

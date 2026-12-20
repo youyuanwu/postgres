@@ -22,8 +22,36 @@
 #include "replication/slotsync.h"
 #include "replication/walsender.h"
 #include "storage/fd.h"
+#include "utils/guc.h"
+#include "utils/guc_hooks.h"
 
 int			wal_storage_provider = WAL_STORAGE_NATIVE;
+
+/* Startup checks all settings together. Don't let a subsequent reload
+ * invalidate that decision while the external provider owns WAL. */
+bool
+check_wal_storage_fsync(bool *newval, void **extra, GucSource source)
+{
+	if (process_shared_preload_libraries_done &&
+		wal_storage_provider != WAL_STORAGE_NATIVE && !*newval)
+	{
+		GUC_check_errdetail("External WAL storage requires fsync.");
+		return false;
+	}
+	return true;
+}
+
+bool
+check_wal_storage_consumer(bool *newval, void **extra, GucSource source)
+{
+	if (process_shared_preload_libraries_done &&
+		wal_storage_provider != WAL_STORAGE_NATIVE && *newval)
+	{
+		GUC_check_errdetail("This WAL consumer does not support external WAL storage.");
+		return false;
+	}
+	return true;
+}
 
 /* Native byte order, like pg_control.  The version is part of the magic. */
 typedef struct WalStorageGuard

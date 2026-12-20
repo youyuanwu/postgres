@@ -2376,55 +2376,14 @@ XLogFlushPages(TimeLineID tli, XLogRecPtr end_lsn)
 	issue_xlog_fsync(openLogFile, openLogSegNo, tli);
 }
 
-#ifdef USE_WAL_STORAGE_MANAGER
-/*
- * Version 2 still recovers from local files.  A provider that forgets to
- * delegate must not cause us to publish progress for unwritten WAL.
- * XLogWrite is non-reentrant and any failure here is a PANIC.
- */
-static const WalStorageWrite *pendingWrite;
-static XLogRecPtr pendingFlush;
-static TimeLineID pendingFlushTLI;
-
-void
-WalStorageNativeWrite(const WalStorageWrite *request)
-{
-	if (pendingWrite == NULL || request != pendingWrite)
-		elog(PANIC, "unexpected native WAL write delegation");
-	Assert(openLogFile >= 0 && request->segno == openLogSegNo);
-	XLogWritePages(request->tli, request->offset, request->pages,
-				   request->nbytes);
-	pendingWrite = NULL;
-}
-
-void
-WalStorageNativeFlush(TimeLineID tli, XLogRecPtr end_lsn)
-{
-	if (XLogRecPtrIsInvalid(pendingFlush) || end_lsn != pendingFlush ||
-		tli != pendingFlushTLI)
-		elog(PANIC, "unexpected native WAL flush delegation");
-	XLogFlushPages(tli, end_lsn);
-	pendingFlush = InvalidXLogRecPtr;
-}
-#endif
-
 static inline void
 XLogFlushBatch(TimeLineID tli, XLogRecPtr end_lsn)
 {
 #ifdef USE_WAL_STORAGE_MANAGER
-	const WalStorageProvider *provider = GetWalStorageProvider();
-
-	if (provider)
-	{
-		pendingFlush = end_lsn;
-		pendingFlushTLI = tli;
-		provider->flush(tli, end_lsn);
-		if (XLogRecPtrIsValid(pendingFlush))
-			elog(PANIC, "WAL storage provider did not delegate flush");
-		return;
-	}
-#endif
+	WalStorageFlushBatch(tli, end_lsn, XLogFlushPages);
+#else
 	XLogFlushPages(tli, end_lsn);
+#endif
 }
 
 /*
@@ -2451,11 +2410,8 @@ XLogWrite(XLogwrtRqst WriteRqst, TimeLineID tli, bool flexible)
 	int			startidx;
 	uint32		startoffset;
 #ifdef USE_WAL_STORAGE_MANAGER
-	const WalStorageProvider *provider = GetWalStorageProvider();
+	bool		external = WalStorageExternalActive();
 	XLogRecPtr	batchStart;
-
-	if (WalStorageExternalActive())
-		elog(PANIC, "native WAL writes are forbidden during external recovery");
 #endif
 
 	/* We should always be inside a critical section here */
@@ -2508,6 +2464,14 @@ XLogWrite(XLogwrtRqst WriteRqst, TimeLineID tli, bool flexible)
 		LogwrtResult.Write = EndPtr;
 		ispartialpage = WriteRqst.Write < LogwrtResult.Write;
 
+#ifdef USE_WAL_STORAGE_MANAGER
+		if (external)
+		{
+			Assert(openLogFile < 0);
+			XLByteToPrevSeg(LogwrtResult.Write, openLogSegNo, wal_segment_size);
+		}
+		else
+#endif
 		if (!XLByteInPrevSeg(LogwrtResult.Write, openLogSegNo,
 							 wal_segment_size))
 		{
@@ -2528,7 +2492,7 @@ XLogWrite(XLogwrtRqst WriteRqst, TimeLineID tli, bool flexible)
 		}
 
 		/* Make sure we have the current logfile open */
-		if (openLogFile < 0)
+		else if (openLogFile < 0)
 		{
 			XLByteToPrevSeg(LogwrtResult.Write, openLogSegNo,
 							wal_segment_size);
@@ -2569,7 +2533,7 @@ XLogWrite(XLogwrtRqst WriteRqst, TimeLineID tli, bool flexible)
 			from = XLogCtl->pages + startidx * (Size) XLOG_BLCKSZ;
 			nbytes = npages * (Size) XLOG_BLCKSZ;
 #ifdef USE_WAL_STORAGE_MANAGER
-			if (provider)
+			if (external || GetWalStorageProvider())
 			{
 				const WalStorageWrite request =
 				{
@@ -2582,10 +2546,7 @@ XLogWrite(XLogwrtRqst WriteRqst, TimeLineID tli, bool flexible)
 					.end_lsn = Min(LogwrtResult.Write, WriteRqst.Write)
 				};
 
-				pendingWrite = &request;
-				provider->write(&request);
-				if (pendingWrite != NULL)
-					elog(PANIC, "WAL storage provider did not delegate write");
+				WalStorageWriteBatch(&request, XLogWritePages);
 				batchStart = request.end_lsn;
 			}
 			else

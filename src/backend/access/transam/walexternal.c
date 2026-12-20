@@ -15,6 +15,7 @@
 #include "pgstat.h"
 #include "storage/fd.h"
 #include "utils/memutils.h"
+#include "utils/wait_event.h"
 
 typedef struct SegmentExtent
 {
@@ -23,6 +24,8 @@ typedef struct SegmentExtent
 } SegmentExtent;
 
 static WalStorageRecoveryProvider external;
+static WalStorageWriter writer;
+static bool writerReady;
 static WalStorageSnapshot snapshot;
 static SegmentExtent *extents;
 static XLogRecPtr scanStart;
@@ -51,6 +54,79 @@ bool
 WalStorageExternalActive(void)
 {
 	return external.startup != NULL;
+}
+
+void
+RegisterWalStorageWriter(const WalStorageWriter *callbacks)
+{
+	if (!process_shared_preload_libraries_in_progress ||
+		!WalStorageExternalActive() || writer.init_process)
+		elog(FATAL, "invalid external WAL writer registration");
+	if (!callbacks || callbacks->api_version != WAL_STORAGE_WRITER_API_VERSION ||
+		!callbacks->init_process || !callbacks->write || !callbacks->flush)
+		elog(FATAL, "incompatible external WAL writer");
+	writer = *callbacks;
+}
+
+void
+WalStorageInitProcess(void)
+{
+	if (writer.init_process)
+	{
+		writer.init_process();
+		writerReady = true;
+	}
+	else if (GetWalStorageProvider())
+		GetWalStorageProvider()->init_process();
+}
+
+void
+WalStorageExternalWrite(const WalStorageWrite *request)
+{
+	XLogRecPtr	base;
+	Size		stable;
+	instr_time	start;
+
+	Assert(CritSectionCount > 0);
+	if (!writerReady || !enableFsync || request->tli != 1 ||
+		request->offset % XLOG_BLCKSZ || request->nbytes % XLOG_BLCKSZ ||
+		request->offset >= wal_segment_size ||
+		request->nbytes > wal_segment_size - request->offset ||
+		request->segno != request->start_lsn / wal_segment_size)
+		elog(PANIC, "invalid external WAL batch or writer state");
+	base = request->segno * wal_segment_size + request->offset;
+	if (base > request->start_lsn || request->start_lsn >= request->end_lsn ||
+		request->end_lsn - base > request->nbytes ||
+		request->nbytes - (request->end_lsn - base) >= XLOG_BLCKSZ)
+		elog(PANIC, "invalid external WAL batch bounds");
+	stable = request->end_lsn - base;
+
+	start = pgstat_prepare_io_time(track_wal_io_timing);
+	pgstat_report_wait_start(WAIT_EVENT_WAL_WRITE);
+	if (writer.write(request, stable) != stable)
+		elog(PANIC, "external WAL write failed at %X/%08X, length %zu",
+			 LSN_FORMAT_ARGS(base), stable);
+	pgstat_report_wait_end();
+	pgstat_count_io_op_time(IOOBJECT_WAL, IOCONTEXT_NORMAL, IOOP_WRITE,
+							start, 1, request->nbytes);
+}
+
+void
+WalStorageExternalFlush(TimeLineID tli, XLogRecPtr through)
+{
+	instr_time	start;
+
+	Assert(CritSectionCount > 0);
+	if (!writerReady || !enableFsync || tli != 1 || !through)
+		elog(PANIC, "invalid external WAL barrier or writer state");
+	start = pgstat_prepare_io_time(track_wal_io_timing);
+	pgstat_report_wait_start(WAIT_EVENT_WAL_SYNC);
+	if (writer.flush(tli, through) != through)
+		elog(PANIC, "external WAL flush failed through %X/%08X",
+			 LSN_FORMAT_ARGS(through));
+	pgstat_report_wait_end();
+	pgstat_count_io_op_time(IOOBJECT_WAL, IOCONTEXT_NORMAL, IOOP_FSYNC,
+							start, 1, 0);
 }
 
 static SegmentExtent *
@@ -275,7 +351,9 @@ WalStorageExternalFinish(const WalStorageRecovery *result, XLogRecPtr last,
 	if (!external.resume(snapshot.id, result))
 		elog(FATAL, "external WAL recovery handoff failed");
 
-	/* No insertion progress or native file access before external writes. */
-	elog(FATAL, "external WAL recovery complete at %X/%08X; live writes are disabled",
-		 LSN_FORMAT_ARGS(result->insert_lsn));
+	if (!writerReady)
+		elog(FATAL, "external WAL recovery complete at %X/%08X; live writes are disabled",
+			 LSN_FORMAT_ARGS(result->insert_lsn));
+	pfree(extents);
+	extents = NULL;
 }

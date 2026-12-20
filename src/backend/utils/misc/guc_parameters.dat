@@ -1120,6 +1120,7 @@
   long_desc => 'The server will use the fsync() system call in several places to make sure that updates are physically written to disk. This ensures that a database cluster will recover to a consistent state after an operating system or hardware crash.',
   variable => 'enableFsync',
   boot_val => 'true',
+  check_hook => 'check_wal_storage_fsync',
 },
 
 { name => 'full_page_writes', type => 'bool', context => 'PGC_SIGHUP', group => 'WAL_SETTINGS',
@@ -2932,6 +2933,7 @@
   short_desc => 'Starts the WAL summarizer process to enable incremental backup.',
   variable => 'summarize_wal',
   boot_val => 'false',
+  check_hook => 'check_wal_storage_consumer',
 },
 
 # see max_connections
@@ -2947,6 +2949,7 @@
   short_desc => 'Enables a physical standby to synchronize logical failover replication slots from the primary server.',
   variable => 'sync_replication_slots',
   boot_val => 'false',
+  check_hook => 'check_wal_storage_consumer',
 },
 
 { name => 'synchronize_seqscans', type => 'bool', context => 'PGC_USERSET', group => 'COMPAT_OPTIONS_PREVIOUS',

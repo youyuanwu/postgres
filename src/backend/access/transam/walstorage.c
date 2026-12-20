@@ -54,6 +54,67 @@ GetWalStorageProvider(void)
 	return provider.write ? &provider : NULL;
 }
 
+/* v3 must delegate exactly once. The external contract has no native path. */
+static const WalStorageWrite *pendingWrite;
+static WalStorageWritePages writePages;
+static WalStorageFlushPages flushPages;
+static XLogRecPtr pendingFlush;
+static TimeLineID pendingFlushTLI;
+
+void
+WalStorageNativeWrite(const WalStorageWrite *request)
+{
+	if (!pendingWrite || request != pendingWrite)
+		elog(PANIC, "unexpected native WAL write delegation");
+	writePages(request->tli, request->offset, request->pages, request->nbytes);
+	pendingWrite = NULL;
+}
+
+void
+WalStorageNativeFlush(TimeLineID tli, XLogRecPtr end_lsn)
+{
+	if (!pendingFlush || end_lsn != pendingFlush || tli != pendingFlushTLI)
+		elog(PANIC, "unexpected native WAL flush delegation");
+	flushPages(tli, end_lsn);
+	pendingFlush = InvalidXLogRecPtr;
+}
+
+void
+WalStorageWriteBatch(const WalStorageWrite *request, WalStorageWritePages native)
+{
+	if (WalStorageExternalActive())
+	{
+		WalStorageExternalWrite(request);
+		return;
+	}
+	writePages = native;
+	pendingWrite = request;
+	provider.write(request);
+	if (pendingWrite)
+		elog(PANIC, "WAL storage provider did not delegate write");
+}
+
+void
+WalStorageFlushBatch(TimeLineID tli, XLogRecPtr through, WalStorageFlushPages native)
+{
+	if (WalStorageExternalActive())
+	{
+		WalStorageExternalFlush(tli, through);
+		return;
+	}
+	if (!provider.flush)
+	{
+		native(tli, through);
+		return;
+	}
+	flushPages = native;
+	pendingFlush = through;
+	pendingFlushTLI = tli;
+	provider.flush(tli, through);
+	if (pendingFlush)
+		elog(PANIC, "WAL storage provider did not delegate flush");
+}
+
 void
 WalStorageFinishRecovery(const EndOfWalRecoveryInfo *info, TimeLineID tli,
 						 XLogRecPtr insert_lsn)
