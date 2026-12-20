@@ -78,7 +78,7 @@ typedef enum WalStoragePhase
 	WAL_GUARD_ACTIVE
 } WalStoragePhase;
 
-static void
+static WalStoragePhase
 CheckWalGuard(const ControlFileData *control)
 {
 	WalStorageGuard guard;
@@ -127,7 +127,19 @@ CheckWalGuard(const ControlFileData *control)
 		guard.block_size != control->xlog_blcksz ||
 		guard.timeline != control->checkPointCopy.ThisTimeLineID)
 		ereport(FATAL, (errmsg("external WAL storage guard does not match this cluster or provider")));
+	return (WalStoragePhase) guard.phase;
 }
+
+#ifdef USE_WAL_STORAGE_MANAGER
+/* Conversion can advance the guard after the initial postmaster checks. */
+void
+WalStorageRequireActiveGuard(const ControlFileData *control)
+{
+	if (!wal_storage_file_exists(".", WAL_BINDING_FILE) ||
+		CheckWalGuard(control) != WAL_GUARD_ACTIVE)
+		elog(FATAL, "external WAL recovery requires an active binding");
+}
+#endif
 
 /*
  * Called under the data directory lock, including shared-memory resets.

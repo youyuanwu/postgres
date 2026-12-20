@@ -38,8 +38,7 @@ static bool lastWasSwitch;
 void
 RegisterWalStorageRecoveryProvider(const WalStorageRecoveryProvider *callbacks)
 {
-	/* Pending ownership may be reconciled during shared memory setup.
-	 * WalStorageExternalStart still refuses recovery on a bound cluster. */
+	/* The postmaster reconciles ownership during shared memory setup. */
 	if (!process_shared_preload_libraries_in_progress ||
 		wal_storage_provider != WAL_STORAGE_PG_WSPD ||
 		GetWalStorageProvider() || WalStorageExternalActive())
@@ -60,8 +59,9 @@ void
 RegisterWalStorageWriter(const WalStorageWriter *callbacks)
 {
 	if (!process_shared_preload_libraries_in_progress ||
-		wal_storage_file_exists(".", WAL_GUARD_FILE) ||
-		wal_storage_file_exists(".", WAL_BINDING_FILE) ||
+		(!external.require_binding &&
+		 (wal_storage_file_exists(".", WAL_GUARD_FILE) ||
+		  wal_storage_file_exists(".", WAL_BINDING_FILE))) ||
 		!WalStorageExternalActive() || writer.init_process)
 		elog(FATAL, "invalid external WAL writer registration");
 	if (!callbacks || callbacks->api_version != WAL_STORAGE_WRITER_API_VERSION ||
@@ -205,10 +205,12 @@ WalStorageExternalStart(const ControlFileData *control)
 	char	   *buf;
 	uint64		count;
 
-	/* The recovery-only provider cannot reconcile a real conversion. */
+	if (external.require_binding)
+		WalStorageRequireActiveGuard(control);
+	else if (wal_storage_file_exists(".", WAL_GUARD_FILE) ||
+			 wal_storage_file_exists(".", WAL_BINDING_FILE))
+		elog(FATAL, "unbound WAL recovery provider cannot use external metadata");
 	if (!AmStartupProcess() || snapshot.id ||
-		wal_storage_file_exists(".", WAL_GUARD_FILE) ||
-		wal_storage_file_exists(".", WAL_BINDING_FILE) ||
 		control->checkPointCopy.PrevTimeLineID != 1 ||
 		control->minRecoveryPoint || control->backupStartPoint ||
 		control->backupEndPoint || control->backupEndRequired ||
