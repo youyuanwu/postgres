@@ -516,6 +516,12 @@ InitWalRecovery(ControlFileData *ControlFile, bool *wasShutdown_ptr,
 	 */
 	readRecoverySignalFile();
 #ifdef USE_WAL_STORAGE_MANAGER
+	if (WalStorageExternalActive())
+	{
+		if (ArchiveRecoveryRequested)
+			elog(FATAL, "external WAL cannot enter archive recovery");
+		expectedTLEs = readTimeLineHistory(1);
+	}
 	if (bootstrapReader)
 	{
 		if (ArchiveRecoveryRequested || ControlFile->state != DB_SHUTDOWNED ||
@@ -588,7 +594,7 @@ InitWalRecovery(ControlFileData *ControlFile, bool *wasShutdown_ptr,
 		List	   *tablespaces = NIL;
 
 #ifdef USE_WAL_STORAGE_MANAGER
-		if (bootstrapReader)
+		if (bootstrapReader || WalStorageExternalActive())
 			elog(FATAL, "WAL bootstrap reader cannot recover a backup");
 #endif
 
@@ -1534,7 +1540,7 @@ FinishWalRecovery(void)
 	XLogPrefetcherBeginRead(xlogprefetcher, lastRec);
 	(void) ReadRecord(xlogprefetcher, PANIC, false, lastRecTLI);
 #ifdef USE_WAL_STORAGE_MANAGER
-	if (!ArchiveRecoveryRequested && GetWalStorageProvider())
+	if (!ArchiveRecoveryRequested && (GetWalStorageProvider() || WalStorageExternalActive()))
 	{
 		result->rejectedAt = rejectedAt;
 		result->lastRecCRC = xlogreader->record->header.xl_crc;
@@ -3198,6 +3204,8 @@ ReadRecord(XLogPrefetcher *xlogprefetcher, int emode,
 		/* Preserve the failed decode, not a speculative prefetch position. */
 		if (!record && !ArchiveRecoveryRequested && !fetching_ckpt && emode == LOG)
 			rejectedAt = xlogreader->currRecPtr;
+		if (record && WalStorageExternalActive())
+			WalStorageExternalRecord(xlogreader, fetching_ckpt);
 
 		/* Also check the final re-read used to initialize the insertion page. */
 		if (bootstrapReader &&
@@ -3406,6 +3414,12 @@ XLogPageRead(XLogReaderState *xlogreader, XLogRecPtr targetPagePtr, int reqLen,
 	targetPageOff = XLogSegmentOffset(targetPagePtr, wal_segment_size);
 
 #ifdef USE_WAL_STORAGE_MANAGER
+	if (WalStorageExternalActive())
+	{
+		readOff = targetPageOff;
+		return WalStorageExternalRead(xlogreader, targetPagePtr, reqLen,
+									  private->replayTLI, readBuf);
+	}
 	if (bootstrapReader)
 	{
 		int			len;

@@ -2453,6 +2453,9 @@ XLogWrite(XLogwrtRqst WriteRqst, TimeLineID tli, bool flexible)
 #ifdef USE_WAL_STORAGE_MANAGER
 	const WalStorageProvider *provider = GetWalStorageProvider();
 	XLogRecPtr	batchStart;
+
+	if (WalStorageExternalActive())
+		elog(PANIC, "native WAL writes are forbidden during external recovery");
 #endif
 
 	/* We should always be inside a critical section here */
@@ -3836,6 +3839,10 @@ PreallocXlogFiles(XLogRecPtr endptr, TimeLineID tli)
 	char		path[MAXPGPATH];
 	uint64		offset;
 
+#ifdef USE_WAL_STORAGE_MANAGER
+	if (WalStorageExternalActive())
+		return;
+#endif
 	if (!XLogCtl->InstallXLogFileSegmentActive)
 		return;					/* unlocked check says no */
 
@@ -4012,6 +4019,10 @@ RemoveOldXlogFiles(XLogSegNo segno, XLogRecPtr lastredoptr, XLogRecPtr endptr,
 	XLogSegNo	endlogSegNo;
 	XLogSegNo	recycleSegNo;
 
+#ifdef USE_WAL_STORAGE_MANAGER
+	if (WalStorageExternalActive())
+		return;
+#endif
 	/* Initialize info about where to try to recycle to */
 	XLByteToSeg(endptr, endlogSegNo, wal_segment_size);
 	recycleSegNo = XLOGfileslop(lastredoptr);
@@ -5737,6 +5748,10 @@ StartupXLOG(void)
 	 * may have been excluded and need to be re-created.
 	 */
 	ValidateXLOGDirectoryStructure();
+#ifdef USE_WAL_STORAGE_MANAGER
+	if (WalStorageExternalActive())
+		WalStorageExternalStart(ControlFile);
+#endif
 
 	/* Set up timeout handler needed to report startup progress. */
 	if (!IsBootstrapProcessingMode())
@@ -5760,7 +5775,10 @@ StartupXLOG(void)
 	if (ControlFile->state != DB_SHUTDOWNED &&
 		ControlFile->state != DB_SHUTDOWNED_IN_RECOVERY)
 	{
-		RemoveTempXlogFiles();
+#ifdef USE_WAL_STORAGE_MANAGER
+		if (!WalStorageExternalActive())
+#endif
+			RemoveTempXlogFiles();
 		SyncDataDirectory();
 		didCrash = true;
 	}
@@ -6228,7 +6246,7 @@ StartupXLOG(void)
 	}
 
 #ifdef USE_WAL_STORAGE_MANAGER
-	if (!ArchiveRecoveryRequested && GetWalStorageProvider())
+	if (!ArchiveRecoveryRequested && (GetWalStorageProvider() || WalStorageExternalActive()))
 		WalStorageFinishRecovery(endOfRecoveryInfo, newTLI, EndOfLog);
 #endif
 

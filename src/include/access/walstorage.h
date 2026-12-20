@@ -79,6 +79,39 @@ typedef struct WalStorageProvider
 
 extern void RegisterWalStorageProvider(const WalStorageProvider *provider);
 extern const WalStorageProvider *GetWalStorageProvider(void);
+
+/* Separate from v3: this contract never delegates a read to a local file. */
+#define WAL_STORAGE_RECOVERY_API_VERSION 1
+
+typedef struct WalStorageSnapshot
+{
+	uint64		id;
+	uint64		system_id;
+	XLogRecPtr	first;
+	XLogRecPtr	limit;
+	XLogRecPtr	through;
+} WalStorageSnapshot;
+
+typedef struct WalStorageRecoveryProvider
+{
+	uint32		api_version;
+	bool		(*startup) (WalStorageSnapshot *snapshot);
+	/* One full page and one coverage bit per byte, least significant first. */
+	int			(*read_page) (XLogRecPtr page, char *data, unsigned char *coverage);
+	bool		(*resume) (uint64 snapshot_id, const WalStorageRecovery *result);
+} WalStorageRecoveryProvider;
+
+struct ControlFileData;
+struct XLogReaderState;
+extern void RegisterWalStorageRecoveryProvider(const WalStorageRecoveryProvider *callbacks);
+extern bool WalStorageExternalActive(void);
+extern void WalStorageExternalStart(const struct ControlFileData *control);
+extern int	WalStorageExternalRead(struct XLogReaderState *reader, XLogRecPtr page,
+								   int required, TimeLineID tli, char *buf);
+extern void WalStorageExternalRecord(struct XLogReaderState *reader, bool checkpoint);
+extern void WalStorageExternalFinish(const WalStorageRecovery *result,
+									 XLogRecPtr last, XLogRecPtr rejected);
+
 extern TimeLineID WalStorageCheckpointTimeLine(void);
 extern XLogRecPtr WalStorageBootstrapEnd(XLogRecPtr *checkpoint);
 

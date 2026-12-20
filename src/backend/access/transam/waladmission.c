@@ -150,6 +150,8 @@ CheckWalStoragePreload(void)
 		return;
 
 #ifdef USE_WAL_STORAGE_MANAGER
+	if (WalStorageExternalActive())
+		return;
 	/* API v3 always delegates to native files, even with a bootstrap reader. */
 	if (GetWalStorageProvider() != NULL)
 		ereport(FATAL, (errmsg("native WAL storage provider cannot supply external WAL")));

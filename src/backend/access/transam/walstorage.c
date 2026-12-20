@@ -29,7 +29,7 @@ RegisterWalStorageProvider(const WalStorageProvider *callbacks)
 	if (!process_shared_preload_libraries_in_progress)
 		ereport(ERROR,
 				(errmsg("WAL storage provider must be registered during shared_preload_libraries processing")));
-	if (provider.write != NULL)
+	if (provider.write != NULL || WalStorageExternalActive())
 		ereport(ERROR,
 				(errmsg("a WAL storage provider is already registered")));
 	if (callbacks == NULL || callbacks->api_version != WAL_STORAGE_API_VERSION)
@@ -68,7 +68,10 @@ WalStorageFinishRecovery(const EndOfWalRecoveryInfo *info, TimeLineID tli,
 
 	finishing = info;
 	decision = &result;
-	provider.finish_recovery(&result);
+	if (WalStorageExternalActive())
+		WalStorageExternalFinish(&result, info->lastRec, info->rejectedAt);
+	else
+		provider.finish_recovery(&result);
 	decision = NULL;
 	finishing = NULL;
 }
