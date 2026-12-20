@@ -34,6 +34,7 @@
 #include "replication/origin.h"
 
 #ifndef FRONTEND
+#include "access/walstorage.h"
 #include "pgstat.h"
 #include "storage/bufmgr.h"
 #include "utils/wait_event.h"
@@ -1542,6 +1543,8 @@ WALRead(XLogReaderState *state,
 	Size		nbytes;
 #ifndef FRONTEND
 	instr_time	io_start;
+
+	WalStorageRequireLocal();
 #endif
 
 	p = buf;

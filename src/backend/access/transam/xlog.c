@@ -3305,6 +3305,7 @@ XLogFileInitInternal(XLogSegNo logsegno, TimeLineID logtli,
 	int			open_flags = O_RDWR | O_CREAT | O_EXCL | PG_BINARY;
 	instr_time	io_start;
 
+	WalStorageRequireLocal();
 	Assert(logtli != 0);
 
 	XLogFilePath(path, logtli, logsegno, wal_segment_size);
@@ -3534,6 +3535,7 @@ XLogFileCopy(TimeLineID destTLI, XLogSegNo destsegno,
 	/*
 	 * Open the source file
 	 */
+	WalStorageRequireLocal();
 	XLogFilePath(path, srcTLI, srcsegno, wal_segment_size);
 	srcfd = OpenTransientFile(path, O_RDONLY | PG_BINARY);
 	if (srcfd < 0)
@@ -3671,6 +3673,7 @@ InstallXLogFileSegment(XLogSegNo *segno, char *tmppath,
 	char		path[MAXPGPATH];
 	struct stat stat_buf;
 
+	WalStorageRequireLocal();
 	Assert(tli != 0);
 
 	XLogFilePath(path, tli, *segno, wal_segment_size);
@@ -3725,6 +3728,7 @@ XLogFileOpen(XLogSegNo segno, TimeLineID tli)
 	char		path[MAXPGPATH];
 	int			fd;
 
+	WalStorageRequireLocal();
 	XLogFilePath(path, tli, segno, wal_segment_size);
 
 	fd = BasicOpenFile(path, O_RDWR | PG_BINARY | O_CLOEXEC |
@@ -3743,6 +3747,7 @@ XLogFileOpen(XLogSegNo segno, TimeLineID tli)
 static void
 XLogFileClose(void)
 {
+	WalStorageRequireLocal();
 	Assert(openLogFile >= 0);
 
 	/*
@@ -3886,6 +3891,10 @@ XLogGetOldestSegno(TimeLineID tli)
 	struct dirent *xlde;
 	XLogSegNo	oldest_segno = 0;
 
+#ifdef USE_WAL_STORAGE_MANAGER
+	if (WalStorageExternalActive())
+		return WalStorageExternalOldest(tli);
+#endif
 	xldir = AllocateDir(XLOGDIR);
 	while ((xlde = ReadDir(xldir, XLOGDIR)) != NULL)
 	{
@@ -4062,6 +4071,7 @@ RemoveNonParentXlogFiles(XLogRecPtr switchpoint, TimeLineID newTLI)
 	XLogSegNo	switchLogSegNo;
 	XLogSegNo	recycleSegNo;
 
+	WalStorageRequireLocal();
 	/*
 	 * Initialize info about where to begin the work.  This will recycle,
 	 * somewhat arbitrarily, 10 future segments.
@@ -4132,6 +4142,7 @@ RemoveXlogFile(const struct dirent *segment_de,
 #endif
 	const char *segname = segment_de->d_name;
 
+	WalStorageRequireLocal();
 	snprintf(path, MAXPGPATH, XLOGDIR "/%s", segname);
 
 	/*

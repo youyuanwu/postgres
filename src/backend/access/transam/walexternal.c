@@ -55,6 +55,16 @@ WalStorageExternalActive(void)
 	return external.startup != NULL;
 }
 
+/* Startup's IPC reader and the native import reader do not use WALRead. */
+void
+WalStorageRequireLocal(void)
+{
+	if (WalStorageExternalActive())
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("local WAL segment access is not supported with external WAL storage")));
+}
+
 void
 RegisterWalStorageWriter(const WalStorageWriter *callbacks)
 {
@@ -132,6 +142,21 @@ WalStorageExternalFlush(TimeLineID tli, XLogRecPtr through)
 							start, 1, 0);
 }
 
+XLogSegNo
+WalStorageExternalOldest(TimeLineID tli)
+{
+	XLogSegNo	oldest;
+
+	if (!writerReady || AmStartupProcess() || tli != 1)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("external WAL inventory requires a live timeline 1 writer")));
+	oldest = writer.oldest(tli);
+	if (!oldest || oldest >= UINT64_MAX / wal_segment_size)
+		elog(PANIC, "invalid external WAL retention bound");
+	return oldest;
+}
+
 /* Only a completed checkpoint, never a restartpoint, supplies this cutoff. */
 void
 WalStorageExternalRemove(TimeLineID tli, XLogSegNo last,
@@ -142,9 +167,7 @@ WalStorageExternalRemove(TimeLineID tli, XLogSegNo last,
 	if (!writerReady || !AmCheckpointerProcess() || tli != 1 ||
 		last >= UINT64_MAX / wal_segment_size)
 		elog(PANIC, "invalid external WAL removal request");
-	oldest = writer.oldest(tli);
-	if (!oldest || oldest >= UINT64_MAX / wal_segment_size)
-		elog(PANIC, "invalid external WAL retention bound");
+	oldest = WalStorageExternalOldest(tli);
 	while (oldest <= last)
 	{
 		XLogSegNo	next = writer.remove(tli, oldest);

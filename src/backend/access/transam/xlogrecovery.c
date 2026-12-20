@@ -4390,6 +4390,7 @@ XLogFileRead(XLogSegNo segno, TimeLineID tli,
 	char		path[MAXPGPATH];
 	int			fd;
 
+	WalStorageRequireLocal();
 	XLogFileName(xlogfname, tli, segno, wal_segment_size);
 
 	switch (source)

@@ -106,6 +106,7 @@ struct ControlFileData;
 struct XLogReaderState;
 extern void RegisterWalStorageRecoveryProvider(const WalStorageRecoveryProvider *callbacks);
 extern bool WalStorageExternalActive(void);
+extern void WalStorageRequireLocal(void);
 extern void WalStorageRequireActiveGuard(const struct ControlFileData *control);
 extern void WalStorageExternalStart(const struct ControlFileData *control);
 extern int	WalStorageExternalRead(struct XLogReaderState *reader, XLogRecPtr page,
@@ -124,7 +125,7 @@ typedef struct WalStorageWriter
 	/* Only the first stable bytes of pages may be read. Return that count. */
 	Size		(*write) (const WalStorageWrite *request, Size stable);
 	XLogRecPtr	(*flush) (TimeLineID tli, XLogRecPtr through);
-	/* Checkpointer only. Return the retained lower bound, zero on failure. */
+	/* Return the retained lower bound, zero on failure. Only checkpointer removes. */
 	XLogSegNo	(*oldest) (TimeLineID tli);
 	XLogSegNo	(*remove) (TimeLineID tli, XLogSegNo segno);
 } WalStorageWriter;
@@ -133,6 +134,7 @@ extern void RegisterWalStorageWriter(const WalStorageWriter *callbacks);
 extern void WalStorageInitProcess(void);
 extern void WalStorageExternalWrite(const WalStorageWrite *request);
 extern void WalStorageExternalFlush(TimeLineID tli, XLogRecPtr through);
+extern XLogSegNo WalStorageExternalOldest(TimeLineID tli);
 extern void WalStorageExternalRemove(TimeLineID tli, XLogSegNo last,
 									 void (*removed) (char *filename));
 
@@ -176,5 +178,7 @@ extern void WalStorageNativeWrite(const WalStorageWrite *request);
 extern void WalStorageNativeFlush(TimeLineID tli, XLogRecPtr end_lsn);
 extern int	WalStorageNativeRead(const WalStorageRead *request);
 
+#else
+#define WalStorageRequireLocal() ((void) 0)
 #endif							/* USE_WAL_STORAGE_MANAGER */
 #endif							/* WALSTORAGE_H */
