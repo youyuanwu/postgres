@@ -771,6 +771,7 @@ CPPFLAGS
 LDFLAGS
 CFLAGS
 CC
+enable_wal_storage_manager
 enable_injection_points
 PG_TEST_EXTRA
 enable_tap_tests
@@ -852,6 +853,7 @@ enable_coverage
 enable_dtrace
 enable_tap_tests
 enable_injection_points
+enable_wal_storage_manager
 with_blocksize
 with_segsize
 with_segsize_blocks
@@ -1554,6 +1556,8 @@ Optional Features:
   --enable-tap-tests      enable TAP tests (requires Perl and IPC::Run)
   --enable-injection-points
                           enable injection points (for testing)
+  --enable-wal-storage-manager
+                          enable experimental WAL storage providers
   --enable-depend         turn on automatic dependency tracking
   --enable-cassert        enable assertion checks (for debugging)
   --disable-largefile     omit support for large files
@@ -3686,6 +3690,33 @@ $as_echo "#define USE_INJECTION_POINTS 1" >>confdefs.h
 
 else
   enable_injection_points=no
+
+fi
+
+
+
+
+
+
+# Check whether --enable-wal-storage-manager was given.
+if test "${enable_wal_storage_manager+set}" = set; then :
+  enableval=$enable_wal_storage_manager;
+  case $enableval in
+    yes)
+
+$as_echo "#define USE_WAL_STORAGE_MANAGER 1" >>confdefs.h
+
+      ;;
+    no)
+      :
+      ;;
+    *)
+      as_fn_error $? "no argument expected for --enable-wal-storage-manager option" "$LINENO" 5
+      ;;
+  esac
+
+else
+  enable_wal_storage_manager=no
 
 fi
 

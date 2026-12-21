@@ -51,6 +51,7 @@
 #include "commands/vacuum.h"
 #include "common/file_utils.h"
 #include "common/scram-common.h"
+#include "common/walguard.h"
 #include "jit/jit.h"
 #include "libpq/auth.h"
 #include "libpq/libpq.h"
@@ -482,6 +483,12 @@ static const struct config_enum_entry default_toast_compression_options[] = {
 #ifdef  USE_LZ4
 	{"lz4", TOAST_LZ4_COMPRESSION, false},
 #endif
+	{NULL, 0, false}
+};
+
+static const struct config_enum_entry wal_storage_provider_options[] = {
+	{"native", WAL_STORAGE_NATIVE, false},
+	{"pg_wspd", WAL_STORAGE_PG_WSPD, false},
 	{NULL, 0, false}
 };
 

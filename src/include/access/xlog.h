@@ -13,6 +13,9 @@
 
 #include "access/xlogbackup.h"
 #include "access/xlogdefs.h"
+#ifdef USE_WAL_STORAGE_MANAGER
+#include "access/walstorage.h"
+#endif
 #include "replication/logicalctl.h"
 #include "datatype/timestamp.h"
 #include "lib/stringinfo.h"

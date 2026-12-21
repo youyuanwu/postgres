@@ -32,6 +32,7 @@
 
 #include "access/timeline.h"
 #include "access/transam.h"
+#include "access/walstorage.h"
 #include "access/xact.h"
 #include "access/xlog_internal.h"
 #include "access/xlogarchive.h"
@@ -190,6 +191,29 @@ static bool doRequestWalReceiverReply;
 
 /* XLogReader object used to parse the WAL records */
 static XLogReaderState *xlogreader = NULL;
+
+#ifdef USE_WAL_STORAGE_MANAGER
+/* Never inherited from the postmaster or reused across startup processes. */
+static WalStorageBootstrapReader bootstrapReader;
+static XLogRecPtr bootstrapCheckpoint;
+static XLogRecPtr bootstrapEnd;
+static const ControlFileData *bootstrapControl;
+static XLogRecPtr rejectedAt;
+
+void
+WalStorageUseBootstrapReader(XLogRecPtr checkpoint, XLogRecPtr end,
+							 WalStorageBootstrapReader reader)
+{
+	if (!AmStartupProcess() || !GetWalStorageProvider() || xlogreader ||
+		bootstrapReader || !reader || !XRecOffIsValid(checkpoint) ||
+		end <= checkpoint || end - checkpoint > XLOG_BLCKSZ)
+		elog(FATAL, "invalid WAL bootstrap reader registration");
+
+	bootstrapCheckpoint = checkpoint;
+	bootstrapEnd = end;
+	bootstrapReader = reader;
+}
+#endif
 
 /* XLogPrefetcher object used to consume WAL records with read-ahead */
 static XLogPrefetcher *xlogprefetcher = NULL;
@@ -491,6 +515,28 @@ InitWalRecovery(ControlFileData *ControlFile, bool *wasShutdown_ptr,
 	 * Check for signal files, and if so set up state for offline recovery
 	 */
 	readRecoverySignalFile();
+#ifdef USE_WAL_STORAGE_MANAGER
+	if (WalStorageExternalActive())
+	{
+		if (ArchiveRecoveryRequested)
+			elog(FATAL, "external WAL cannot enter archive recovery");
+		expectedTLEs = readTimeLineHistory(1);
+	}
+	if (bootstrapReader)
+	{
+		if (ArchiveRecoveryRequested || ControlFile->state != DB_SHUTDOWNED ||
+			ControlFile->checkPoint != bootstrapCheckpoint ||
+			ControlFile->checkPointCopy.redo != bootstrapCheckpoint ||
+			ControlFile->checkPointCopy.ThisTimeLineID != 1 ||
+			ControlFile->checkPointCopy.PrevTimeLineID != 1 ||
+			ControlFile->minRecoveryPoint || ControlFile->backupStartPoint ||
+			ControlFile->backupEndPoint || ControlFile->backupEndRequired)
+			elog(FATAL, "WAL bootstrap reader requires the matching clean primary checkpoint");
+		bootstrapControl = ControlFile;
+		/* Normally initialized when the first local segment is opened. */
+		expectedTLEs = readTimeLineHistory(1);
+	}
+#endif
 	validateRecoveryParameters();
 
 	/*
@@ -546,6 +592,11 @@ InitWalRecovery(ControlFileData *ControlFile, bool *wasShutdown_ptr,
 						  &backupFromStandby))
 	{
 		List	   *tablespaces = NIL;
+
+#ifdef USE_WAL_STORAGE_MANAGER
+		if (bootstrapReader || WalStorageExternalActive())
+			elog(FATAL, "WAL bootstrap reader cannot recover a backup");
+#endif
 
 		/*
 		 * Archive recovery was requested, and thanks to the backup label
@@ -1488,6 +1539,13 @@ FinishWalRecovery(void)
 	}
 	XLogPrefetcherBeginRead(xlogprefetcher, lastRec);
 	(void) ReadRecord(xlogprefetcher, PANIC, false, lastRecTLI);
+#ifdef USE_WAL_STORAGE_MANAGER
+	if (!ArchiveRecoveryRequested && (GetWalStorageProvider() || WalStorageExternalActive()))
+	{
+		result->rejectedAt = rejectedAt;
+		result->lastRecCRC = xlogreader->record->header.xl_crc;
+	}
+#endif
 	endOfLog = xlogreader->EndRecPtr;
 
 	/*
@@ -3142,6 +3200,27 @@ ReadRecord(XLogPrefetcher *xlogprefetcher, int emode,
 		char	   *errormsg;
 
 		record = XLogPrefetcherReadRecord(xlogprefetcher, &errormsg);
+#ifdef USE_WAL_STORAGE_MANAGER
+		/* Preserve the failed decode, not a speculative prefetch position. */
+		if (!record && !ArchiveRecoveryRequested && !fetching_ckpt && emode == LOG)
+			rejectedAt = xlogreader->currRecPtr;
+		if (record && WalStorageExternalActive())
+			WalStorageExternalRecord(xlogreader, fetching_ckpt);
+
+		/* Also check the final re-read used to initialize the insertion page. */
+		if (bootstrapReader &&
+			(!record || xlogreader->ReadRecPtr != bootstrapCheckpoint ||
+			 xlogreader->EndRecPtr != bootstrapEnd ||
+			 record->xl_rmid != RM_XLOG_ID ||
+			 (record->xl_info & ~XLR_INFO_MASK) != XLOG_CHECKPOINT_SHUTDOWN ||
+			 record->xl_tot_len != SizeOfXLogRecord + SizeOfXLogRecordDataHeaderShort + sizeof(CheckPoint) ||
+			 XLogRecGetDataLen(xlogreader) != sizeof(CheckPoint) ||
+			 memcmp(XLogRecGetData(xlogreader), &bootstrapControl->checkPointCopy,
+					sizeof(CheckPoint)) != 0))
+			ereport(FATAL,
+					(errmsg("invalid WAL bootstrap checkpoint from provider"),
+					 errdetail_internal("%s", errormsg ? errormsg : "Checkpoint or end does not match.")));
+#endif
 		if (record == NULL)
 		{
 			/*
@@ -3259,6 +3338,36 @@ ReadRecord(XLogPrefetcher *xlogprefetcher, int emode,
 	}
 }
 
+#ifdef USE_WAL_STORAGE_MANAGER
+/*
+ * Only the startup process owns readFile.  Keep the descriptor and the
+ * actual read result private, including errno across extension callbacks.
+ */
+typedef struct PendingWalRead
+{
+	const WalStorageRead *request;
+	char	   *buf;
+	int			result;
+	int			saved_errno;
+} PendingWalRead;
+
+static PendingWalRead *pendingRead;
+
+int
+WalStorageNativeRead(const WalStorageRead *request)
+{
+	PendingWalRead *pending = pendingRead;
+
+	if (pending == NULL || request != pending->request)
+		elog(FATAL, "unexpected native WAL read delegation");
+	pendingRead = NULL;
+	pending->result = pg_pread(readFile, pending->buf, XLOG_BLCKSZ,
+							   (pgoff_t) readOff);
+	pending->saved_errno = errno;
+	return pending->result;
+}
+#endif
+
 /*
  * Read the XLOG page containing targetPagePtr into readBuf (if not read
  * already).  Returns number of bytes read, if the page is read successfully,
@@ -3303,6 +3412,40 @@ XLogPageRead(XLogReaderState *xlogreader, XLogRecPtr targetPagePtr, int reqLen,
 
 	XLByteToSeg(targetPagePtr, targetSegNo, wal_segment_size);
 	targetPageOff = XLogSegmentOffset(targetPagePtr, wal_segment_size);
+
+#ifdef USE_WAL_STORAGE_MANAGER
+	if (WalStorageExternalActive())
+	{
+		readOff = targetPageOff;
+		return WalStorageExternalRead(xlogreader, targetPagePtr, reqLen,
+									  private->replayTLI, readBuf);
+	}
+	if (bootstrapReader)
+	{
+		int			len;
+
+		/* Never enter segment discovery or fall back to local WAL. */
+		if (xlogreader->nonblocking)
+			return XLREAD_WOULDBLOCK;
+		if (readFile >= 0 || private->replayTLI != 1 ||
+			targetRecPtr != bootstrapCheckpoint || targetPagePtr >= bootstrapEnd ||
+			targetPagePtr < bootstrapCheckpoint - XLogSegmentOffset(bootstrapCheckpoint, wal_segment_size) ||
+			bootstrapEnd - targetPagePtr < reqLen)
+			elog(FATAL, "read outside the WAL bootstrap checkpoint");
+
+		len = Min(bootstrapEnd - targetPagePtr, XLOG_BLCKSZ);
+		memset(readBuf, 0, XLOG_BLCKSZ);
+		io_start = pgstat_prepare_io_time(track_wal_io_timing);
+		r = bootstrapReader(targetPagePtr, len, readBuf);
+		if (r != len || ((XLogPageHeader) readBuf)->xlp_tli != 1)
+			elog(FATAL, "invalid WAL bootstrap page from provider");
+		pgstat_count_io_op_time(IOOBJECT_WAL, IOCONTEXT_NORMAL, IOOP_READ,
+								io_start, 1, r);
+		readOff = targetPageOff;
+		xlogreader->seg.ws_tli = 1;
+		return len;
+	}
+#endif
 
 	/*
 	 * See if we need to switch to a new segment because the requested record
@@ -3396,7 +3539,31 @@ retry:
 	io_start = pgstat_prepare_io_time(track_wal_io_timing);
 
 	pgstat_report_wait_start(WAIT_EVENT_WAL_READ);
-	r = pg_pread(readFile, readBuf, XLOG_BLCKSZ, (pgoff_t) readOff);
+#ifdef USE_WAL_STORAGE_MANAGER
+	if (!ArchiveRecoveryRequested && readSource == XLOG_FROM_PG_WAL &&
+		GetWalStorageProvider())
+	{
+		const WalStorageRead request =
+		{
+			.tli = curFileTLI,
+			.page_lsn = targetPagePtr,
+			.required = reqLen,
+			.fetching_checkpoint = private->fetching_ckpt,
+			.page = readBuf
+		};
+		PendingWalRead pending = {&request, readBuf, 0, 0};
+
+		Assert(pendingRead == NULL);
+		pendingRead = &pending;
+		GetWalStorageProvider()->read(&request);
+		if (pendingRead != NULL)
+			elog(FATAL, "WAL storage provider did not delegate read");
+		r = pending.result;
+		errno = pending.saved_errno;
+	}
+	else
+#endif
+		r = pg_pread(readFile, readBuf, XLOG_BLCKSZ, (pgoff_t) readOff);
 	if (r != XLOG_BLCKSZ)
 	{
 		char		fname[MAXFNAMELEN];
@@ -4223,6 +4390,7 @@ XLogFileRead(XLogSegNo segno, TimeLineID tli,
 	char		path[MAXPGPATH];
 	int			fd;
 
+	WalStorageRequireLocal();
 	XLogFileName(xlogfname, tli, segno, wal_segment_size);
 
 	switch (source)

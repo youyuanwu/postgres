@@ -55,6 +55,7 @@
 #include "access/timeline.h"
 #include "access/transam.h"
 #include "access/twophase.h"
+#include "access/walstorage.h"
 #include "access/xact.h"
 #include "access/xlog_internal.h"
 #include "access/xlogarchive.h"
@@ -69,6 +70,7 @@
 #include "catalog/pg_database.h"
 #include "common/controldata_utils.h"
 #include "common/file_utils.h"
+#include "common/walguard.h"
 #include "executor/instrument.h"
 #include "miscadmin.h"
 #include "pg_trace.h"
@@ -2312,6 +2314,78 @@ XLogCheckpointNeeded(XLogSegNo new_segno)
 	return false;
 }
 
+/* Write a contiguous batch of WAL pages to the current native segment. */
+static void
+XLogWritePages(TimeLineID tli, uint32 startoffset, const char *from, Size nleft)
+{
+	do
+	{
+		ssize_t		written;
+		instr_time	start;
+
+		errno = 0;
+		start = pgstat_prepare_io_time(track_wal_io_timing);
+		pgstat_report_wait_start(WAIT_EVENT_WAL_WRITE);
+		written = pg_pwrite(openLogFile, from, nleft, startoffset);
+		pgstat_report_wait_end();
+
+		if (written <= 0)
+		{
+			char		xlogfname[MAXFNAMELEN];
+			int			save_errno;
+
+			if (errno == EINTR)
+				continue;
+
+			save_errno = errno;
+			XLogFileName(xlogfname, tli, openLogSegNo, wal_segment_size);
+			errno = save_errno;
+			ereport(PANIC,
+					(errcode_for_file_access(),
+					 errmsg("could not write to log file \"%s\" at offset %u, length %zu: %m",
+							xlogfname, startoffset, nleft)));
+		}
+
+		pgstat_count_io_op_time(IOOBJECT_WAL, IOCONTEXT_NORMAL,
+								IOOP_WRITE, start, 1, written);
+		nleft -= written;
+		from += written;
+		startoffset += written;
+	} while (nleft > 0);
+}
+
+/* A flush-only request may have no open file, or the wrong one. */
+static void
+XLogFlushPages(TimeLineID tli, XLogRecPtr end_lsn)
+{
+	if (wal_sync_method == WAL_SYNC_METHOD_OPEN ||
+		wal_sync_method == WAL_SYNC_METHOD_OPEN_DSYNC)
+		return;
+
+	if (openLogFile >= 0 &&
+		!XLByteInPrevSeg(end_lsn, openLogSegNo, wal_segment_size))
+		XLogFileClose();
+	if (openLogFile < 0)
+	{
+		XLByteToPrevSeg(end_lsn, openLogSegNo, wal_segment_size);
+		openLogTLI = tli;
+		openLogFile = XLogFileOpen(openLogSegNo, tli);
+		ReserveExternalFD();
+	}
+
+	issue_xlog_fsync(openLogFile, openLogSegNo, tli);
+}
+
+static inline void
+XLogFlushBatch(TimeLineID tli, XLogRecPtr end_lsn)
+{
+#ifdef USE_WAL_STORAGE_MANAGER
+	WalStorageFlushBatch(tli, end_lsn, XLogFlushPages);
+#else
+	XLogFlushPages(tli, end_lsn);
+#endif
+}
+
 /*
  * Write and/or fsync the log at least as far as WriteRqst indicates.
  *
@@ -2335,6 +2409,10 @@ XLogWrite(XLogwrtRqst WriteRqst, TimeLineID tli, bool flexible)
 	int			npages;
 	int			startidx;
 	uint32		startoffset;
+#ifdef USE_WAL_STORAGE_MANAGER
+	bool		external = WalStorageExternalActive();
+	XLogRecPtr	batchStart;
+#endif
 
 	/* We should always be inside a critical section here */
 	Assert(CritSectionCount > 0);
@@ -2344,6 +2422,9 @@ XLogWrite(XLogwrtRqst WriteRqst, TimeLineID tli, bool flexible)
 	 */
 	RefreshXLogWriteResult(LogwrtResult);
 	oldFlush = LogwrtResult.Flush;
+#ifdef USE_WAL_STORAGE_MANAGER
+	batchStart = LogwrtResult.Write;
+#endif
 
 	/*
 	 * Since successive pages in the xlog cache are consecutively allocated,
@@ -2383,6 +2464,14 @@ XLogWrite(XLogwrtRqst WriteRqst, TimeLineID tli, bool flexible)
 		LogwrtResult.Write = EndPtr;
 		ispartialpage = WriteRqst.Write < LogwrtResult.Write;
 
+#ifdef USE_WAL_STORAGE_MANAGER
+		if (external)
+		{
+			Assert(openLogFile < 0);
+			XLByteToPrevSeg(LogwrtResult.Write, openLogSegNo, wal_segment_size);
+		}
+		else
+#endif
 		if (!XLByteInPrevSeg(LogwrtResult.Write, openLogSegNo,
 							 wal_segment_size))
 		{
@@ -2403,7 +2492,7 @@ XLogWrite(XLogwrtRqst WriteRqst, TimeLineID tli, bool flexible)
 		}
 
 		/* Make sure we have the current logfile open */
-		if (openLogFile < 0)
+		else if (openLogFile < 0)
 		{
 			XLByteToPrevSeg(LogwrtResult.Write, openLogSegNo,
 							wal_segment_size);
@@ -2439,51 +2528,30 @@ XLogWrite(XLogwrtRqst WriteRqst, TimeLineID tli, bool flexible)
 		{
 			char	   *from;
 			Size		nbytes;
-			Size		nleft;
-			ssize_t		written;
-			instr_time	start;
 
 			/* OK to write the page(s) */
 			from = XLogCtl->pages + startidx * (Size) XLOG_BLCKSZ;
 			nbytes = npages * (Size) XLOG_BLCKSZ;
-			nleft = nbytes;
-			do
+#ifdef USE_WAL_STORAGE_MANAGER
+			if (external || GetWalStorageProvider())
 			{
-				errno = 0;
-
-				/*
-				 * Measure I/O timing to write WAL data, for pg_stat_io.
-				 */
-				start = pgstat_prepare_io_time(track_wal_io_timing);
-
-				pgstat_report_wait_start(WAIT_EVENT_WAL_WRITE);
-				written = pg_pwrite(openLogFile, from, nleft, startoffset);
-				pgstat_report_wait_end();
-
-				if (written <= 0)
+				const WalStorageWrite request =
 				{
-					char		xlogfname[MAXFNAMELEN];
-					int			save_errno;
+					.tli = tli,
+					.segno = openLogSegNo,
+					.offset = startoffset,
+					.pages = from,
+					.nbytes = nbytes,
+					.start_lsn = batchStart,
+					.end_lsn = Min(LogwrtResult.Write, WriteRqst.Write)
+				};
 
-					if (errno == EINTR)
-						continue;
-
-					save_errno = errno;
-					XLogFileName(xlogfname, tli, openLogSegNo,
-								 wal_segment_size);
-					errno = save_errno;
-					ereport(PANIC,
-							(errcode_for_file_access(),
-							 errmsg("could not write to log file \"%s\" at offset %u, length %zu: %m",
-									xlogfname, startoffset, nleft)));
-				}
-
-				pgstat_count_io_op_time(IOOBJECT_WAL, IOCONTEXT_NORMAL,
-										IOOP_WRITE, start, 1, written);
-				nleft -= written;
-				from += written;
-				startoffset += written;
-			} while (nleft > 0);
+				WalStorageWriteBatch(&request, XLogWritePages);
+				batchStart = request.end_lsn;
+			}
+			else
+#endif
+				XLogWritePages(tli, startoffset, from, nbytes);
 
 			npages = 0;
 
@@ -2502,7 +2570,7 @@ XLogWrite(XLogwrtRqst WriteRqst, TimeLineID tli, bool flexible)
 			 */
 			if (finishing_seg)
 			{
-				issue_xlog_fsync(openLogFile, openLogSegNo, tli);
+				XLogFlushBatch(tli, LogwrtResult.Write);
 
 				/* signal that we need to wakeup walsenders later */
 				WalSndWakeupRequest();
@@ -2552,29 +2620,7 @@ XLogWrite(XLogwrtRqst WriteRqst, TimeLineID tli, bool flexible)
 	if (LogwrtResult.Flush < WriteRqst.Flush &&
 		LogwrtResult.Flush < LogwrtResult.Write)
 	{
-		/*
-		 * Could get here without iterating above loop, in which case we might
-		 * have no open file or the wrong one.  However, we do not need to
-		 * fsync more than one file.
-		 */
-		if (wal_sync_method != WAL_SYNC_METHOD_OPEN &&
-			wal_sync_method != WAL_SYNC_METHOD_OPEN_DSYNC)
-		{
-			if (openLogFile >= 0 &&
-				!XLByteInPrevSeg(LogwrtResult.Write, openLogSegNo,
-								 wal_segment_size))
-				XLogFileClose();
-			if (openLogFile < 0)
-			{
-				XLByteToPrevSeg(LogwrtResult.Write, openLogSegNo,
-								wal_segment_size);
-				openLogTLI = tli;
-				openLogFile = XLogFileOpen(openLogSegNo, tli);
-				ReserveExternalFD();
-			}
-
-			issue_xlog_fsync(openLogFile, openLogSegNo, tli);
-		}
+		XLogFlushBatch(tli, LogwrtResult.Write);
 
 		/* signal that we need to wakeup walsenders later */
 		WalSndWakeupRequest();
@@ -3272,6 +3318,7 @@ XLogFileInitInternal(XLogSegNo logsegno, TimeLineID logtli,
 	int			open_flags = O_RDWR | O_CREAT | O_EXCL | PG_BINARY;
 	instr_time	io_start;
 
+	WalStorageRequireLocal();
 	Assert(logtli != 0);
 
 	XLogFilePath(path, logtli, logsegno, wal_segment_size);
@@ -3501,6 +3548,7 @@ XLogFileCopy(TimeLineID destTLI, XLogSegNo destsegno,
 	/*
 	 * Open the source file
 	 */
+	WalStorageRequireLocal();
 	XLogFilePath(path, srcTLI, srcsegno, wal_segment_size);
 	srcfd = OpenTransientFile(path, O_RDONLY | PG_BINARY);
 	if (srcfd < 0)
@@ -3638,6 +3686,7 @@ InstallXLogFileSegment(XLogSegNo *segno, char *tmppath,
 	char		path[MAXPGPATH];
 	struct stat stat_buf;
 
+	WalStorageRequireLocal();
 	Assert(tli != 0);
 
 	XLogFilePath(path, tli, *segno, wal_segment_size);
@@ -3692,6 +3741,7 @@ XLogFileOpen(XLogSegNo segno, TimeLineID tli)
 	char		path[MAXPGPATH];
 	int			fd;
 
+	WalStorageRequireLocal();
 	XLogFilePath(path, tli, segno, wal_segment_size);
 
 	fd = BasicOpenFile(path, O_RDWR | PG_BINARY | O_CLOEXEC |
@@ -3710,6 +3760,7 @@ XLogFileOpen(XLogSegNo segno, TimeLineID tli)
 static void
 XLogFileClose(void)
 {
+	WalStorageRequireLocal();
 	Assert(openLogFile >= 0);
 
 	/*
@@ -3767,6 +3818,10 @@ PreallocXlogFiles(XLogRecPtr endptr, TimeLineID tli)
 	char		path[MAXPGPATH];
 	uint64		offset;
 
+#ifdef USE_WAL_STORAGE_MANAGER
+	if (WalStorageExternalActive())
+		return;
+#endif
 	if (!XLogCtl->InstallXLogFileSegmentActive)
 		return;					/* unlocked check says no */
 
@@ -3849,6 +3904,10 @@ XLogGetOldestSegno(TimeLineID tli)
 	struct dirent *xlde;
 	XLogSegNo	oldest_segno = 0;
 
+#ifdef USE_WAL_STORAGE_MANAGER
+	if (WalStorageExternalActive())
+		return WalStorageExternalOldest(tli);
+#endif
 	xldir = AllocateDir(XLOGDIR);
 	while ((xlde = ReadDir(xldir, XLOGDIR)) != NULL)
 	{
@@ -3943,6 +4002,13 @@ RemoveOldXlogFiles(XLogSegNo segno, XLogRecPtr lastredoptr, XLogRecPtr endptr,
 	XLogSegNo	endlogSegNo;
 	XLogSegNo	recycleSegNo;
 
+#ifdef USE_WAL_STORAGE_MANAGER
+	if (WalStorageExternalActive())
+	{
+		WalStorageExternalRemove(insertTLI, segno, UpdateLastRemovedPtr);
+		return;
+	}
+#endif
 	/* Initialize info about where to try to recycle to */
 	XLByteToSeg(endptr, endlogSegNo, wal_segment_size);
 	recycleSegNo = XLOGfileslop(lastredoptr);
@@ -4018,6 +4084,7 @@ RemoveNonParentXlogFiles(XLogRecPtr switchpoint, TimeLineID newTLI)
 	XLogSegNo	switchLogSegNo;
 	XLogSegNo	recycleSegNo;
 
+	WalStorageRequireLocal();
 	/*
 	 * Initialize info about where to begin the work.  This will recycle,
 	 * somewhat arbitrarily, 10 future segments.
@@ -4088,6 +4155,7 @@ RemoveXlogFile(const struct dirent *segment_de,
 #endif
 	const char *segname = segment_de->d_name;
 
+	WalStorageRequireLocal();
 	snprintf(path, MAXPGPATH, XLOGDIR "/%s", segname);
 
 	/*
@@ -4666,6 +4734,16 @@ GetSystemIdentifier(void)
 	return ControlFile->system_identifier;
 }
 
+#ifdef USE_WAL_STORAGE_MANAGER
+/* Only for provider shmem initialization, before there are concurrent users. */
+TimeLineID
+WalStorageCheckpointTimeLine(void)
+{
+	Assert(!IsUnderPostmaster && ControlFile != NULL);
+	return ControlFile->checkPointCopy.ThisTimeLineID;
+}
+#endif
+
 /*
  * Returns the random nonce from control file.
  */
@@ -4978,6 +5056,7 @@ LocalProcessControlFile(bool reset)
 	LocalControlFile = palloc_object(ControlFileData);
 	ControlFile = LocalControlFile;
 	ReadControlFile();
+	CheckWalStorageAdmission(ControlFile);
 }
 
 /*
@@ -5657,6 +5736,10 @@ StartupXLOG(void)
 	 * may have been excluded and need to be re-created.
 	 */
 	ValidateXLOGDirectoryStructure();
+#ifdef USE_WAL_STORAGE_MANAGER
+	if (WalStorageExternalActive())
+		WalStorageExternalStart(ControlFile);
+#endif
 
 	/* Set up timeout handler needed to report startup progress. */
 	if (!IsBootstrapProcessingMode())
@@ -5680,7 +5763,10 @@ StartupXLOG(void)
 	if (ControlFile->state != DB_SHUTDOWNED &&
 		ControlFile->state != DB_SHUTDOWNED_IN_RECOVERY)
 	{
-		RemoveTempXlogFiles();
+#ifdef USE_WAL_STORAGE_MANAGER
+		if (!WalStorageExternalActive())
+#endif
+			RemoveTempXlogFiles();
 		SyncDataDirectory();
 		didCrash = true;
 	}
@@ -6147,6 +6233,11 @@ StartupXLOG(void)
 		EndOfLog = missingContrecPtr;
 	}
 
+#ifdef USE_WAL_STORAGE_MANAGER
+	if (!ArchiveRecoveryRequested && (GetWalStorageProvider() || WalStorageExternalActive()))
+		WalStorageFinishRecovery(endOfRecoveryInfo, newTLI, EndOfLog);
+#endif
+
 	/*
 	 * Prepare to write WAL starting at EndOfLog location, and init xlog
 	 * buffer cache using the block containing the last record from the
@@ -6271,6 +6362,26 @@ StartupXLOG(void)
 	 */
 	if (performedWalRecovery)
 		promoted = PerformRecoveryXLogAction();
+
+#ifdef USE_WAL_STORAGE_MANAGER
+	/*
+	 * Both a clean start and an end-of-recovery checkpoint can leave
+	 * pg_control marked shut down.  Startup can still flush WAL, notably
+	 * when switching from initdb's wal_level to minimal.  An external store
+	 * cannot discard a durable suffix after a clean checkpoint.  Make a
+	 * crash here require replay before allowing any such suffix to appear.
+	 */
+	if (WalStorageExternalActive())
+	{
+		LWLockAcquire(ControlFileLock, LW_EXCLUSIVE);
+		if (ControlFile->state == DB_SHUTDOWNED)
+		{
+			ControlFile->state = DB_IN_CRASH_RECOVERY;
+			UpdateControlFile();
+		}
+		LWLockRelease(ControlFileLock);
+	}
+#endif
 
 	/*
 	 * If any of the critical GUCs have changed, log them before we allow
@@ -7998,7 +8109,11 @@ CreateRestartPoint(int flags)
 	if (!RecoveryInProgress())
 		replayTLI = XLogCtl->InsertTimeLineID;
 
-	RemoveOldXlogFiles(_logSegNo, RedoRecPtr, endptr, replayTLI);
+#ifdef USE_WAL_STORAGE_MANAGER
+	/* Never queue a restartpoint cutoff against a pinned recovery image. */
+	if (!WalStorageExternalActive())
+#endif
+		RemoveOldXlogFiles(_logSegNo, RedoRecPtr, endptr, replayTLI);
 
 	/*
 	 * Make more log segments if needed.  (Do this after recycling old log

@@ -11,6 +11,7 @@
 
 #include "catalog/pg_type_d.h"
 #include "common/connect.h"
+#include "common/walguard.h"
 #include "file_ops.h"
 #include "filemap.h"
 #include "lib/stringinfo.h"
@@ -130,6 +131,13 @@ init_libpq_conn(PGconn *conn)
 		pg_fatal("could not clear \"search_path\": %s",
 				 PQresultErrorMessage(res));
 	PQclear(res);
+
+	str = run_simple_query(conn,
+						   "SELECT EXISTS (SELECT FROM pg_ls_dir('global', false, false) AS f "
+						   "WHERE f IN ('" WAL_GUARD_NAME "', '" WAL_BINDING_NAME "'))");
+	if (strcmp(str, "f") != 0)
+		pg_fatal("cannot operate on source server with external WAL storage metadata");
+	pg_free(str);
 
 	/*
 	 * Also check that full_page_writes is enabled.  We can get torn pages if

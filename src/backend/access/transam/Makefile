@@ -26,6 +26,7 @@ OBJS = \
 	twophase.o \
 	twophase_rmgr.o \
 	varsup.o \
+	waladmission.o \
 	xact.o \
 	xlog.o \
 	xlogarchive.o \
@@ -38,6 +39,10 @@ OBJS = \
 	xlogstats.o \
 	xlogutils.o \
 	xlogwait.o
+
+ifeq ($(enable_wal_storage_manager),yes)
+OBJS += walstorage.o walexternal.o
+endif
 
 include $(top_srcdir)/src/backend/common.mk
 

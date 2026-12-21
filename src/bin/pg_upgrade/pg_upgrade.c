@@ -48,6 +48,7 @@
 #include "common/file_perm.h"
 #include "common/logging.h"
 #include "common/restricted_token.h"
+#include "common/walguard.h"
 #include "fe_utils/string_utils.h"
 #include "pg_upgrade.h"
 
@@ -108,6 +109,8 @@ main(int argc, char **argv)
 
 	adjust_data_dir(&old_cluster);
 	adjust_data_dir(&new_cluster);
+	check_native_wal_storage(old_cluster.pgdata);
+	check_native_wal_storage(new_cluster.pgdata);
 
 	/*
 	 * Set mask based on PGDATA permissions, needed for the creation of the

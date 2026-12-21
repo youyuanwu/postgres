@@ -14,6 +14,7 @@ backend_sources += files(
   'twophase.c',
   'twophase_rmgr.c',
   'varsup.c',
+  'waladmission.c',
   'xact.c',
   'xlog.c',
   'xlogarchive.c',
@@ -33,3 +34,7 @@ xlogreader_sources = files(
 )
 
 backend_sources += xlogreader_sources
+
+if get_option('wal_storage_manager')
+  backend_sources += files('walstorage.c', 'walexternal.c')
+endif

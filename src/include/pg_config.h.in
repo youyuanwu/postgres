@@ -762,6 +762,9 @@
 /* Define to select unnamed POSIX semaphores. */
 #undef USE_UNNAMED_POSIX_SEMAPHORES
 
+/* Define to 1 to enable experimental WAL storage providers. */
+#undef USE_WAL_STORAGE_MANAGER
+
 /* Define to select Win32-style semaphores. */
 #undef USE_WIN32_SEMAPHORES
 
